@@ -1,0 +1,269 @@
+{
+  "now": "2026-11-24T10:00:00",
+  "cases": [
+    {
+      "text": "12点30分提醒我出发",
+      "kind": "reminder",
+      "durationSec": 9000,
+      "displayLabel": "12:30 出发",
+      "language": "zh"
+    },
+    {
+      "text": "Remind me at 12:30 to leave",
+      "kind": "reminder",
+      "durationSec": 9000,
+      "displayLabel": "12:30 leave",
+      "language": "en"
+    },
+    {
+      "text": "12時30分に出発をリマインド",
+      "kind": "reminder",
+      "durationSec": 9000,
+      "displayLabel": "12:30 出発",
+      "language": "ja"
+    },
+    {
+      "text": "12시 30분에 출발 알림",
+      "kind": "reminder",
+      "durationSec": 9000,
+      "displayLabel": "12:30",
+      "language": "ko"
+    },
+    {
+      "text": "12 点提醒我出发",
+      "kind": "reminder",
+      "durationSec": 7200,
+      "displayLabel": "12:00 出发",
+      "language": "zh"
+    },
+    {
+      "text": "Remind me at 12 o'clock to leave",
+      "kind": "reminder",
+      "durationSec": 7200,
+      "displayLabel": "12:00 leave",
+      "language": "en"
+    },
+    {
+      "text": "12時に出発をリマインド",
+      "kind": "reminder",
+      "durationSec": 7200,
+      "displayLabel": "12:00 出発",
+      "language": "ja"
+    },
+    {
+      "text": "12시에 출발 알림",
+      "kind": "reminder",
+      "durationSec": 7200,
+      "displayLabel": "12:00",
+      "language": "ko"
+    },
+    {
+      "text": "下午 3 点半提醒我开会",
+      "kind": "reminder",
+      "durationSec": 19800,
+      "displayLabel": "15:30 开会",
+      "language": "zh"
+    },
+    {
+      "text": "明天 8 点提醒我出发",
+      "kind": "reminder",
+      "durationSec": 79200,
+      "displayLabel": "08:00 出发",
+      "language": "zh"
+    },
+    {
+      "text": "明天10点提醒我起床",
+      "kind": "reminder",
+      "durationSec": 86400,
+      "displayLabel": "10:00 起床",
+      "language": "zh"
+    },
+    {
+      "text": "倒计时 10 分钟",
+      "kind": "reminder",
+      "durationSec": 600,
+      "displayLabel": "TIMER 10m",
+      "language": "zh"
+    },
+    {
+      "text": "倒计时三十秒",
+      "kind": "reminder",
+      "durationSec": 30,
+      "displayLabel": "TIMER 30s",
+      "language": "zh"
+    },
+    {
+      "text": "Countdown 10 minutes",
+      "kind": "reminder",
+      "durationSec": 600,
+      "displayLabel": "TIMER 10m",
+      "language": "en"
+    },
+    {
+      "text": "10分タイマー",
+      "kind": "reminder",
+      "durationSec": 600,
+      "displayLabel": "TIMER 10m",
+      "language": "ja"
+    },
+    {
+      "text": "10분 타이머",
+      "kind": "reminder",
+      "durationSec": 600,
+      "displayLabel": "TIMER 10m",
+      "language": "ko"
+    },
+    {
+      "text": "24 小时后提醒我",
+      "kind": "reminder",
+      "durationSec": 86400,
+      "displayLabel": "TIMER 1440m",
+      "language": "zh"
+    },
+    {
+      "text": "Countdown 1 second",
+      "kind": "reminder",
+      "durationSec": 1,
+      "displayLabel": "TIMER 1s",
+      "language": "en"
+    },
+    {
+      "text": "1時間30分タイマー",
+      "kind": "reminder",
+      "durationSec": 5400,
+      "displayLabel": "TIMER 90m",
+      "language": "ja"
+    },
+    {
+      "text": "1시간 30분 2초 타이머",
+      "kind": "reminder",
+      "durationSec": 5402,
+      "displayLabel": "TIMER 90m2s",
+      "language": "ko"
+    },
+    {
+      "text": "3点提醒我出发",
+      "kind": "reminder",
+      "durationSec": 3600,
+      "displayLabel": "15:00 出发",
+      "language": "zh",
+      "now": "2026-11-24T14:00:00"
+    },
+    {
+      "text": "明天 12 点提醒我出发",
+      "kind": "reminderOutOfRange"
+    },
+    {
+      "text": "后天 10 点提醒我开会",
+      "kind": "reminderOutOfRange"
+    },
+    {
+      "text": "26 小时后提醒我",
+      "kind": "reminderOutOfRange"
+    },
+    {
+      "text": "Remind me in 25 hours",
+      "kind": "reminderOutOfRange"
+    },
+    {
+      "text": "24時間1秒タイマー",
+      "kind": "reminderOutOfRange"
+    },
+    {
+      "text": "24시간 1초 타이머",
+      "kind": "reminderOutOfRange"
+    },
+    {
+      "text": "0秒倒计时",
+      "kind": "reminderOutOfRange"
+    },
+    {
+      "text": "不用设倒计时 10 分钟",
+      "kind": "cancelOrIgnore"
+    },
+    {
+      "text": "Don't set a 10 minute timer",
+      "kind": "cancelOrIgnore"
+    },
+    {
+      "text": "不用检查构建",
+      "kind": "cancelOrIgnore"
+    },
+    {
+      "text": "タイマーをセットしないで",
+      "kind": "cancelOrIgnore"
+    },
+    {
+      "text": "타이머 설정하지 마",
+      "kind": "cancelOrIgnore"
+    },
+    {
+      "text": "帮我检查一下今天的构建日志",
+      "kind": "aibot"
+    },
+    {
+      "text": "Review the latest pull request",
+      "kind": "aibot"
+    },
+    {
+      "text": "ログを確認して",
+      "kind": "aibot"
+    },
+    {
+      "text": "로그를 확인해 줘",
+      "kind": "aibot"
+    },
+    {
+      "text": "",
+      "kind": "ambiguous"
+    },
+    {
+      "text": "嗯",
+      "kind": "ambiguous"
+    },
+    {
+      "text": "今天天气怎么样",
+      "kind": "ambiguous"
+    },
+    {
+      "text": "提醒我",
+      "kind": "ambiguous"
+    },
+    {
+      "text": "Set a timer for 1.5 minutes",
+      "kind": "ambiguous"
+    },
+    {
+      "text": "25点30分提醒我出发",
+      "kind": "ambiguous"
+    },
+    {
+      "text": "取消倒计时还是继续",
+      "kind": "ambiguous"
+    },
+    {
+      "text": "取消倒计时",
+      "kind": "cancelOrIgnore",
+      "durationSec": 0,
+      "displayLabel": ""
+    },
+    {
+      "text": "Cancel the countdown",
+      "kind": "cancelOrIgnore",
+      "durationSec": 0,
+      "displayLabel": ""
+    },
+    {
+      "text": "タイマーをキャンセルして",
+      "kind": "cancelOrIgnore",
+      "durationSec": 0,
+      "displayLabel": ""
+    },
+    {
+      "text": "타이머를 취소해 줘",
+      "kind": "cancelOrIgnore",
+      "durationSec": 0,
+      "displayLabel": ""
+    }
+  ]
+}
