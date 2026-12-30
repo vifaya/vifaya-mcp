@@ -5,7 +5,6 @@ import {
   defaultAgentWorkdir,
   getAgentStatus,
   installAgent,
-  isSupportedVoiceRunnerForClient,
   runManagedAgent,
   stopAgent,
   uninstallAgent,
@@ -46,6 +45,20 @@ function parseArgs(argv: string[]) {
   return { mode, subcommand, extraPositionals, flags };
 }
 
+function parseJsonStringArray(raw: string | undefined, flagName: string): string[] | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`INVALID_JSON: --${flagName} must be a JSON string array`);
+  }
+  if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string')) {
+    throw new Error(`INVALID_ARGS: --${flagName} must be a JSON array of strings`);
+  }
+  return parsed;
+}
+
 function printUsage(): void {
   process.stderr.write(
     [
@@ -53,29 +66,33 @@ function printUsage(): void {
       '',
       'Commands:',
       '  connect start     Start local desktop approval handshake (prints 6-digit code & exits immediately)',
-      '  connect finish    Complete approval, save credentials, and auto-install background voice agent if approved',
-      '  mcp | serve       Run passive MCP JSON-RPC 2.0 server over stdio (for Codex, Claude Code, Gemini CLI, Cursor, and other MCP clients)',
-      '  badge <cmd>       Immediate badge control CLI (list | status | show-text | show-image | notify | remind)',
+      '  connect finish    Complete approval, save credentials, and optionally install background voice agent',
+      '  mcp | serve       Run passive MCP JSON-RPC 2.0 server over stdio for any MCP-compatible AI client',
+      '  badge <cmd>       Immediate badge control CLI (list | status | show-text | show-image | show-media | show-metric | watch-metric | stop-metric | notify | remind)',
       '  agent <cmd>       Manage background K1 voice agent (install | start | stop | status | uninstall | doctor | run)',
       '  print-config      Print secret-free MCP client JSON configuration using --profile',
       '',
       'Recommended Profile Mode (zero secrets in config or chat):',
-      '  --profile    VIFAYA_PROFILE    Profile name in ~/.vifaya/credentials.json (e.g. production-codex, production-claude)',
+      '  --profile    VIFAYA_PROFILE    Profile name in ~/.vifaya/credentials.json (e.g. production-default)',
       '  --env        (connect only)    production | staging | local (default: production; staging requires VIFAYA_STAGING_API_BASE)',
-      '  --client     (connect only)    codex | claude | gemini | cursor | <custom>',
+      '  --client     (connect only)    Client profile key (default: default)',
       '  --device                       Target badge alias (e.g. dev_1) or name (defaults to profile default badge)',
       '',
-      'Badge CLI Examples (works immediately in setup chat before restarting MCP):',
-      '  vifaya-mcp badge list --profile production-codex --json',
-      '  vifaya-mcp badge show-text --profile production-codex --text "Focus Mode" --color "#ACFF00"',
-      '  vifaya-mcp badge notify --profile production-codex --message "Build passed"',
-      '  vifaya-mcp badge remind --profile production-codex --seconds 600 --label "Tea"',
+      'Badge CLI Examples:',
+      '  vifaya-mcp badge list --profile production-default --json',
+      '  vifaya-mcp badge show-text --profile production-default --text "Focus Mode" --color "#ACFF00"',
+      '  vifaya-mcp badge show-media --profile production-default --file ./clip.mp4 --fps 10',
+      '  vifaya-mcp badge show-metric --profile production-default --id btc-usd --label "BTC / USD" --value 92450 --unit USD',
+      '  vifaya-mcp badge watch-metric --profile production-default --symbol BTC-USD --interval 60',
+      '  vifaya-mcp badge notify --profile production-default --message "Build passed"',
+      '  vifaya-mcp badge remind --profile production-default --seconds 600 --label "Tea"',
       '',
       'Background Voice Agent Examples:',
-      '  vifaya-mcp agent install --profile production-codex --runner codex',
-      '  vifaya-mcp agent status --profile production-codex',
-      '  vifaya-mcp agent stop --profile production-codex',
-      '  vifaya-mcp agent uninstall --profile production-codex',
+      '  vifaya-mcp agent install --profile production-default --runner process --manifest ~/.vifaya/runner.json',
+      '  vifaya-mcp agent install --profile production-default --runner demo',
+      '  vifaya-mcp agent status --profile production-default',
+      '  vifaya-mcp agent stop --profile production-default',
+      '  vifaya-mcp agent uninstall --profile production-default',
       '',
       'Token / Single-Device Mode (for headless or legacy integrations; do not mix with --profile):',
       '  --api-base   VIFAYA_API_BASE   (default: https://vifaya.app)',
@@ -86,14 +103,14 @@ function printUsage(): void {
       '  --workspace-token  VIFAYA_WORKSPACE_TOKEN  (optional separate workspace-scoped token)',
       '  --label            VIFAYA_LABEL            (default: VIFAYA MCP)',
       '  --locale           VIFAYA_LOCALE           (default: zh-CN)',
-      '  --runner           VIFAYA_RUNNER           (agent: codex | claude | gemini | demo | cmd)',
+      '  --runner           VIFAYA_RUNNER           (agent: demo | process | cmd)',
+      '  --manifest         VIFAYA_RUNNER_MANIFEST  (JSON runner manifest file for --runner process)',
+      '  --exec             VIFAYA_RUNNER_EXEC      (executable path/name for --runner process)',
+      '  --args-json                                (JSON string array of fixed args for --runner process)',
+      '  --input                                    (stdin | arg, default: stdin)',
       '  --cmd              VIFAYA_BOT_CMD          (agent --runner cmd shell command)',
       '  --workdir          VIFAYA_WORKDIR          (agent working directory; defaults to ~/.vifaya/workspaces/<profile>)',
-      '  --sandbox          VIFAYA_CODEX_SANDBOX    (read-only | workspace-write, default: read-only)',
-      '  --codex-project    VIFAYA_CODEX_PROJECT    (optional ChatGPT/Codex desktop project name for sidebar grouping)',
-      '  --codex-model      VIFAYA_CODEX_MODEL      (optional Codex model name)',
-      '  --claude-model     VIFAYA_CLAUDE_MODEL     (optional Claude model name)',
-      '  --gemini-model     VIFAYA_GEMINI_MODEL     (optional Gemini CLI model name)',
+      '  --sandbox          VIFAYA_SANDBOX          (read-only | workspace-write, default: read-only)',
       '',
     ].join('\n')
   );
@@ -109,18 +126,9 @@ function buildCliInvocation(cliPath: string): string {
     : `node ${JSON.stringify(cliPath)}`;
 }
 
-function buildRegistrationHint(cliPath: string, profileName: string, client: string): string {
+function buildRegistrationHint(cliPath: string, profileName: string): string {
   const runner = buildCliInvocation(cliPath);
-  switch (client) {
-    case 'codex':
-      return `codex mcp add vifaya -- ${runner} mcp --profile ${profileName}`;
-    case 'claude':
-      return `claude mcp add vifaya -- ${runner} mcp --profile ${profileName}`;
-    case 'gemini':
-      return `gemini mcp add vifaya ${runner} mcp --profile ${profileName}`;
-    default:
-      return `${runner} mcp --profile ${profileName}`;
-  }
+  return `${runner} mcp --profile ${profileName}`;
 }
 
 async function handleConnect(
@@ -138,16 +146,12 @@ async function handleConnect(
 
   if (subcommand === 'start') {
     const env = flags.env || 'production';
-    const client = flags.client;
-    if (!client) {
-      process.stderr.write('Error: --client is required (e.g. --client codex | claude | gemini | cursor).\n');
-      process.exitCode = 1;
-      return;
-    }
+    const client = flags.client || 'default';
     const res = await connectStart({
       env,
       client,
       clientName: flags['client-name'],
+      voiceAgent: flags['voice-agent'] === 'true',
       storeDir,
       portOverride,
     });
@@ -206,19 +210,35 @@ async function handleConnect(
       }).catch(() => {});
     }
 
-    // Automatically install & start background K1 voice agent when user approved bidirectional voice!
+    // Install background voice agent when user approved voice AND passed an explicit runner/manifest/exec.
     let voiceAgentResult: AgentInstallResult | null = null;
+    const requestedRunner = (flags.runner || '').trim() as DaemonRunnerKind | '';
+    const hasExplicitRunnerConfig = Boolean(
+      requestedRunner || flags.manifest || flags.exec || flags.cmd
+    );
     if (
       res.voiceAgentApproved &&
       res.voiceEnabled &&
-      isSupportedVoiceRunnerForClient(res.client) &&
+      hasExplicitRunnerConfig &&
       flags['no-agent-install'] !== 'true'
     ) {
+      const effectiveRunner: DaemonRunnerKind = requestedRunner
+        ? requestedRunner
+        : flags.manifest || flags.exec
+          ? 'process'
+          : flags.cmd
+            ? 'cmd'
+            : 'demo';
       try {
         voiceAgentResult = await installAgent({
           profileName: res.profileName,
           deviceSelector: res.alias,
-          runner: res.client,
+          runner: effectiveRunner,
+          manifestPath: flags.manifest,
+          executable: flags.exec,
+          runnerArgs: parseJsonStringArray(flags['args-json'], 'args-json'),
+          runnerInput: flags.input === 'arg' ? 'arg' : flags.input === 'stdin' ? 'stdin' : undefined,
+          customCmd: effectiveRunner === 'cmd' ? flags.cmd : undefined,
           workdir: flags.workdir,
           sandbox: flags.sandbox === 'workspace-write' ? 'workspace-write' : 'read-only',
           cliPath,
@@ -234,11 +254,11 @@ async function handleConnect(
           profileName: res.profileName,
           device: res.alias,
           deviceName: res.deviceName,
-          runner: res.client,
+          runner: effectiveRunner,
           runnerPath: null,
           workdir: defaultAgentWorkdir(res.profileName, storeDir),
           logPath: '',
-          manualCommand: `${buildCliInvocation(cliPath)} agent install --profile ${res.profileName} --device ${res.alias} --runner ${res.client}`,
+          manualCommand: `${buildCliInvocation(cliPath)} agent install --profile ${res.profileName} --device ${res.alias} --runner ${effectiveRunner}`,
           message: `Background voice agent install skipped (${msg}).`,
         };
       }
@@ -262,9 +282,9 @@ async function handleConnect(
     } else if (voiceAgentResult) {
       if (voiceAgentResult.ok) {
         const stateLabel = voiceAgentResult.status === 'running' ? 'READY' : 'INSTALLED (starting)';
-        lines.push(`Voice Agent (Badge K1 -> ${res.client}): ${stateLabel} (${voiceAgentResult.label})`);
+        lines.push(`Voice Agent (Badge K1 -> ${voiceAgentResult.runner}): ${stateLabel} (${voiceAgentResult.label})`);
       } else {
-        lines.push(`Voice Agent (Badge K1 -> ${res.client}): ${voiceAgentResult.message}`);
+        lines.push(`Voice Agent (Badge K1 -> ${voiceAgentResult.runner}): ${voiceAgentResult.message}`);
         if (voiceAgentResult.manualCommand) {
           lines.push(`  Run in Terminal to enable K1 voice: ${voiceAgentResult.manualCommand}`);
         }
@@ -276,14 +296,14 @@ async function handleConnect(
     }
     lines.push('');
     lines.push('Register MCP server (zero secrets in config):');
-    lines.push(`  ${buildRegistrationHint(cliPath, res.profileName, res.client)}`);
+    lines.push(`  ${buildRegistrationHint(cliPath, res.profileName)}`);
     lines.push('Control this badge immediately in this chat before restarting MCP:');
     lines.push(`  ${buildCliInvocation(cliPath)} badge show-text --profile ${res.profileName} --device ${res.alias} --text "Hello"`);
     process.stdout.write(`${lines.join('\n')}\n`);
     return;
   }
 
-  process.stderr.write('Usage: vifaya-mcp connect <start|finish> --env <production|staging|local> --client <codex|claude|gemini|cursor>\n');
+  process.stderr.write('Usage: vifaya-mcp connect <start|finish> --env <production|staging|local> --client <client-key>\n');
   process.exitCode = 1;
 }
 
@@ -314,7 +334,6 @@ async function handleAgent(
   const profileName = resolveProfileFlagOrEnv(flags);
   const storeDir = flags['store-dir'];
 
-  // Managed lifecycle subcommands require --profile
   if (['install', 'start', 'stop', 'status', 'uninstall', 'doctor'].includes(sub)) {
     if (!profileName) {
       process.stderr.write(
@@ -338,16 +357,16 @@ async function handleAgent(
         profileName,
         deviceSelector: flags.device,
         runner: effectiveRunner,
+        manifestPath: flags.manifest || process.env.VIFAYA_RUNNER_MANIFEST,
+        executable: flags.exec || process.env.VIFAYA_RUNNER_EXEC,
+        runnerArgs: parseJsonStringArray(flags['args-json'], 'args-json'),
+        runnerInput: flags.input === 'arg' ? 'arg' : flags.input === 'stdin' ? 'stdin' : undefined,
         workdir: flags.workdir || process.env.VIFAYA_WORKDIR,
         sandbox:
-          (flags.sandbox || process.env.VIFAYA_CODEX_SANDBOX) === 'workspace-write'
+          (flags.sandbox || process.env.VIFAYA_SANDBOX) === 'workspace-write'
             ? 'workspace-write'
             : 'read-only',
         customCmd: effectiveRunner === 'cmd' ? flags.cmd || process.env.VIFAYA_BOT_CMD : undefined,
-        codexProject: flags['codex-project'] || process.env.VIFAYA_CODEX_PROJECT,
-        codexModel: flags['codex-model'] || process.env.VIFAYA_CODEX_MODEL,
-        claudeModel: flags['claude-model'] || process.env.VIFAYA_CLAUDE_MODEL,
-        geminiModel: flags['gemini-model'] || process.env.VIFAYA_GEMINI_MODEL,
         cliPath,
         storeDir,
       });
@@ -405,7 +424,6 @@ async function handleAgent(
     }
   }
 
-  // `agent run` (or legacy `agent --profile ...` / `daemon --profile ...`)
   if (sub !== 'run') {
     process.stderr.write(
       `Error: unknown agent subcommand "${sub}". Use install | start | stop | status | uninstall | doctor | run.\n`
@@ -435,16 +453,16 @@ async function handleAgent(
       profileName,
       deviceSelector: flags.device,
       runner: effectiveRunner,
+      manifestPath: flags.manifest || process.env.VIFAYA_RUNNER_MANIFEST,
+      executable: flags.exec || process.env.VIFAYA_RUNNER_EXEC,
+      runnerArgs: parseJsonStringArray(flags['args-json'], 'args-json'),
+      runnerInput: flags.input === 'arg' ? 'arg' : undefined,
       workdir: flags.workdir || process.env.VIFAYA_WORKDIR,
       sandbox:
-        (flags.sandbox || process.env.VIFAYA_CODEX_SANDBOX) === 'workspace-write'
+        (flags.sandbox || process.env.VIFAYA_SANDBOX) === 'workspace-write'
           ? 'workspace-write'
           : 'read-only',
       customCmd: effectiveRunner === 'cmd' ? flags.cmd || process.env.VIFAYA_BOT_CMD : undefined,
-      codexProject: flags['codex-project'] || process.env.VIFAYA_CODEX_PROJECT,
-      codexModel: flags['codex-model'] || process.env.VIFAYA_CODEX_MODEL,
-      claudeModel: flags['claude-model'] || process.env.VIFAYA_CLAUDE_MODEL,
-      geminiModel: flags['gemini-model'] || process.env.VIFAYA_GEMINI_MODEL,
       label: flags.label || process.env.VIFAYA_LABEL,
       locale: flags.locale || process.env.VIFAYA_LOCALE || 'zh-CN',
       storeDir,
@@ -453,7 +471,6 @@ async function handleAgent(
     return;
   }
 
-  // Legacy single-device agent mode
   const apiBase = flags['api-base'] || process.env.VIFAYA_API_BASE || 'https://vifaya.app';
   const deviceId = flags['device-id'] || process.env.VIFAYA_DEVICE_ID || '';
   const token = flags.token || process.env.VIFAYA_TOKEN || '';
@@ -487,16 +504,12 @@ async function handleAgent(
   const daemon = new VifayaBotDaemon(relay, {
     runner: rawRunner as DaemonRunnerKind,
     deviceLabel: 'dev_1',
+    manifestPath: flags.manifest || process.env.VIFAYA_RUNNER_MANIFEST,
+    executable: flags.exec || process.env.VIFAYA_RUNNER_EXEC,
+    runnerArgs: parseJsonStringArray(flags['args-json'], 'args-json'),
+    runnerInput: flags.input === 'arg' ? 'arg' : undefined,
     customCmd: flags.cmd || process.env.VIFAYA_BOT_CMD,
     workdir: flags.workdir || process.env.VIFAYA_WORKDIR || defaultAgentWorkdir('legacy', storeDir),
-    codexSandbox:
-      (flags.sandbox || process.env.VIFAYA_CODEX_SANDBOX) === 'workspace-write'
-        ? 'workspace-write'
-        : 'read-only',
-    codexProject: flags['codex-project'] || process.env.VIFAYA_CODEX_PROJECT,
-    codexModel: flags['codex-model'] || process.env.VIFAYA_CODEX_MODEL,
-    claudeModel: flags['claude-model'] || process.env.VIFAYA_CLAUDE_MODEL,
-    geminiModel: flags['gemini-model'] || process.env.VIFAYA_GEMINI_MODEL,
     onPermanentRevoked: () => {
       process.exit(0);
     },
@@ -539,7 +552,6 @@ async function main(): Promise<void> {
   const explicitProfile = (flags.profile || process.env.VIFAYA_PROFILE || '').trim();
   const label = flags.label || process.env.VIFAYA_LABEL || 'VIFAYA MCP';
   const locale = flags.locale || process.env.VIFAYA_LOCALE || 'zh-CN';
-  // Never auto-inherit VIFAYA_WORKSPACE_TOKEN across environments in --profile mode.
   const explicitWorkspaceToken = flags['workspace-token'] || '';
   const legacyWorkspaceToken = flags['workspace-token'] || process.env.VIFAYA_WORKSPACE_TOKEN || '';
 
@@ -547,7 +559,7 @@ async function main(): Promise<void> {
     let profileName = explicitProfile;
     if (!profileName) {
       const env = flags.env ? normalizeEnv(flags.env) : 'production';
-      const client = flags.client ? normalizeClientKey(flags.client) : 'codex';
+      const client = flags.client ? normalizeClientKey(flags.client) : 'default';
       profileName = profileNameFor(env, client);
     }
     const snippet = isPackagedNpmCli(cliPath)
@@ -583,7 +595,6 @@ async function main(): Promise<void> {
     const token = flags.token || process.env.VIFAYA_TOKEN || '';
     const hasLegacyCreds = Boolean(deviceId || token || flags['api-base']);
 
-    // Enforce atomic source loading: NEVER mix --profile credentials with legacy --token / --device-id / --api-base flags.
     if (explicitProfile) {
       if (hasLegacyCreds) {
         process.stderr.write(
@@ -607,7 +618,6 @@ async function main(): Promise<void> {
       return;
     }
 
-    // Single-device token mode (used by token configs / legacy integrations)
     if (deviceId || token) {
       if (!deviceId || !token) {
         process.stderr.write(
@@ -631,7 +641,6 @@ async function main(): Promise<void> {
       return;
     }
 
-    // Zero-config profile startup: allow starting before pairing and pair via badge_connect_start / badge_connect_finish
     const defaultEnv = normalizeEnv(flags.env || process.env.VIFAYA_ENV || 'production');
     const defaultClient = normalizeClientKey(flags.client || process.env.VIFAYA_CLIENT || 'mcp');
     const defaultProfile = profileNameFor(defaultEnv, defaultClient);

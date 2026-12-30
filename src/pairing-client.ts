@@ -26,6 +26,7 @@ export interface ConnectStartOptions {
   env: string;
   client: string;
   clientName?: string;
+  voiceAgent?: boolean;
   storeDir?: string;
   portOverride?: number;
 }
@@ -191,18 +192,13 @@ function validateAcknowledgedEnvelope(
 }
 
 function defaultDisplayNameForClient(clientKey: string): string {
-  switch (clientKey) {
-    case 'codex':
-      return 'Codex';
-    case 'claude':
-      return 'Claude Code';
-    case 'gemini':
-      return 'Gemini CLI';
-    case 'cursor':
-      return 'Cursor';
-    default:
-      return clientKey;
-  }
+  const cleaned = clientKey.trim();
+  if (!cleaned) return 'MCP Client';
+  return cleaned
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map(part => part[0].toUpperCase() + part.slice(1))
+    .join(' ');
 }
 
 /**
@@ -320,7 +316,7 @@ export async function connectStart(
     pollSecretHash,
     requestedFeatures: {
       badgeControl: true,
-      voiceAgent: client === 'codex' || client === 'claude' || client === 'gemini',
+      voiceAgent: opts.voiceAgent === true,
     },
   });
 

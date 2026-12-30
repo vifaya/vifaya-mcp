@@ -226,7 +226,7 @@ export function normalizeClientKey(raw: string): string {
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '');
   if (!cleaned) {
-    throw new Error('INVALID_CLIENT: client identifier must be non-empty (e.g. codex, claude, gemini, cursor).');
+    throw new Error('INVALID_CLIENT: client identifier must be non-empty (e.g. desktop, cli, ide).');
   }
   return cleaned.slice(0, 24);
 }

@@ -49,10 +49,21 @@ export async function runBadgeCommand(
   const sub = subcommand.trim().toLowerCase();
   if (
     !sub ||
-    !['list', 'status', 'show-text', 'show-image', 'notify', 'remind'].includes(sub)
+    ![
+      'list',
+      'status',
+      'show-text',
+      'show-image',
+      'show-media',
+      'show-metric',
+      'watch-metric',
+      'stop-metric',
+      'notify',
+      'remind',
+    ].includes(sub)
   ) {
     throw new Error(
-      'BADGE_USAGE: Use `vifaya-mcp badge <list|status|show-text|show-image|notify|remind> --profile <profile> [options]`'
+      'BADGE_USAGE: Use `vifaya-mcp badge <list|status|show-text|show-image|show-media|show-metric|watch-metric|stop-metric|notify|remind> --profile <profile> [options]`'
     );
   }
 
@@ -150,21 +161,106 @@ export async function runBadgeCommand(
         };
       }
 
+      case 'show-media':
       case 'show-image': {
         const target = registry.resolveDevice(deviceSelector);
         const filePath = flags.file || flags['file-path'] || extraPositionals[0];
         const imageBase64 = flags.base64 || flags['image-base64'];
+        const assetId = flags['asset-id'];
         const slotId = parseOptionalNumber(flags.slot || flags['slot-id'], 'slot');
-        const ack = await target.relay.showImage({
+        const fps = parseOptionalNumber(flags.fps, 'fps');
+        const durationSec = parseOptionalNumber(flags.duration, 'duration');
+        const ack = await target.relay.showMedia({
           filePath,
           imageBase64,
+          assetId,
           slotId,
+          fps,
+          durationSec,
+          fit: flags.fit === 'contain' ? 'contain' : flags.fit === 'cover' ? 'cover' : undefined,
         });
         return {
           ok: true,
           data: {
             ok: true,
             device: target.alias,
+            ...(ack.assetId ? { assetId: ack.assetId } : {}),
+            ...(ack.mediaKind ? { mediaKind: ack.mediaKind } : {}),
+            ...(ack.disposition ? { disposition: ack.disposition } : {}),
+          },
+        };
+      }
+
+      case 'show-metric': {
+        const target = registry.resolveDevice(deviceSelector);
+        const symbol = flags.symbol?.trim();
+        const ack = symbol
+          ? await target.relay.showMetric({ symbol })
+          : await target.relay.showMetric({
+              metric: {
+                version: 1,
+                id: (flags.id || 'custom-metric').trim(),
+                label: (flags.label || flags.title || '').trim(),
+                value: parseOptionalNumber(flags.value, 'value') ?? NaN,
+                unit: flags.unit,
+                precision: parseOptionalNumber(flags.precision, 'precision'),
+                min: parseOptionalNumber(flags.min, 'min'),
+                max: parseOptionalNumber(flags.max, 'max'),
+                status:
+                  flags.status === 'good' ||
+                  flags.status === 'warn' ||
+                  flags.status === 'critical' ||
+                  flags.status === 'normal'
+                    ? flags.status
+                    : undefined,
+                layout:
+                  flags.layout === 'ring' || flags.layout === 'sparkline' || flags.layout === 'number'
+                    ? flags.layout
+                    : 'number',
+              },
+            });
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            device: target.alias,
+            metric: ack.metric,
+            ...(ack.disposition ? { disposition: ack.disposition } : {}),
+          },
+        };
+      }
+
+      case 'watch-metric': {
+        const target = registry.resolveDevice(deviceSelector);
+        const symbol = (flags.symbol || extraPositionals[0] || '').trim();
+        if (!symbol) {
+          throw new Error('INVALID_METRIC_SYMBOL: provide --symbol BTC-USD or local:ai-usage');
+        }
+        const ack = await target.relay.watchMetric({
+          symbol,
+          intervalSec: parseOptionalNumber(flags.interval || flags['interval-sec'] || flags.refresh, 'interval'),
+        });
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            device: target.alias,
+            symbol: ack.symbol,
+            intervalSec: ack.intervalSec,
+            ...(ack.disposition ? { disposition: ack.disposition } : {}),
+          },
+        };
+      }
+
+      case 'stop-metric': {
+        const target = registry.resolveDevice(deviceSelector);
+        const ack = await target.relay.stopMetric(flags.symbol);
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            device: target.alias,
+            stopped: ack.stopped,
             ...(ack.disposition ? { disposition: ack.disposition } : {}),
           },
         };

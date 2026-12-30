@@ -97,7 +97,48 @@ export interface RelayWebSocketLike {
   removeEventListener?(type: string, listener: (event: any) => void): void;
 }
 
+export interface MetricCardDelta {
+  value: number;
+  unit: 'percent' | 'absolute';
+  period?: string;
+}
+
+export interface MetricCardV1 {
+  version?: 1;
+  id: string;
+  label: string;
+  value: number;
+  unit?: string;
+  precision?: number;
+  min?: number;
+  max?: number;
+  delta?: MetricCardDelta;
+  history?: number[];
+  status?: 'normal' | 'good' | 'warn' | 'critical';
+  layout?: 'number' | 'ring' | 'sparkline';
+  observedAt?: number;
+  staleAfterSec?: number;
+}
+
+export interface UploadedMediaAsset {
+  assetId: string;
+  mimeType: string;
+  sizeBytes: number;
+  expiresAt: string;
+}
+
+export interface LocalOperationRecord {
+  operationId: string;
+  commandType: string;
+  status: 'pending' | 'applied' | 'deferred' | 'failed';
+  disposition?: 'applied' | 'deferred';
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface RelayCommandAck {
+  operationId?: string;
   disposition?: 'applied' | 'deferred';
 }
 
@@ -161,6 +202,7 @@ export class VifayaRelayClient {
   private nextBotReqId = 1;
   private readonly pendingCommands = new Map<string, PendingCommand>();
   private readonly pendingReplies = new Map<number, PendingBotReply>();
+  private readonly operationHistory = new Map<string, LocalOperationRecord>();
 
   private readonly voiceInbox: BadgeVoiceCommand[] = [];
   private readonly voiceWaiters: Array<(cmd: BadgeVoiceCommand) => void> = [];
@@ -1100,12 +1142,57 @@ export class VifayaRelayClient {
     return id;
   }
 
+  getOperation(operationId: string): LocalOperationRecord | null {
+    const rec = this.operationHistory.get(operationId);
+    return rec ? { ...rec } : null;
+  }
+
+  private recordOperation(record: LocalOperationRecord): void {
+    this.operationHistory.set(record.operationId, record);
+    if (this.operationHistory.size > 128) {
+      const oldest = this.operationHistory.keys().next().value;
+      if (oldest) this.operationHistory.delete(oldest);
+    }
+  }
+
   async sendCommand(
     commandType: string,
     payload: Record<string, unknown>,
     timeoutMs = 15_000
   ): Promise<RelayCommandAck> {
     const operationId = `op_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+    const now = Date.now();
+    this.recordOperation({
+      operationId,
+      commandType,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const markSuccess = (disposition?: 'applied' | 'deferred'): RelayCommandAck => {
+      this.recordOperation({
+        operationId,
+        commandType,
+        status: disposition === 'deferred' ? 'deferred' : 'applied',
+        disposition,
+        createdAt: now,
+        updatedAt: Date.now(),
+      });
+      return { operationId, ...(disposition ? { disposition } : {}) };
+    };
+
+    const markFailed = (err: Error): never => {
+      this.recordOperation({
+        operationId,
+        commandType,
+        status: 'failed',
+        error: err.message,
+        createdAt: now,
+        updatedAt: Date.now(),
+      });
+      throw err;
+    };
 
     // Local-first same-machine direct execution with safe Cloud Relay fallback
     if (this.localCommand && isLocalDirectEligible(commandType, payload)) {
@@ -1115,38 +1202,47 @@ export class VifayaRelayClient {
         payload,
       });
       if (localRes.kind === 'completed') {
-        return { disposition: localRes.disposition };
+        return markSuccess(localRes.disposition);
       }
       if (localRes.kind === 'terminal_error') {
-        throw new Error(localRes.code);
+        throw markFailed(new Error(localRes.code));
       }
       if (localRes.kind === 'unknown') {
-        throw new Error(`COMMAND_RESULT_UNKNOWN:${localRes.reason}`);
+        throw markFailed(new Error(`COMMAND_RESULT_UNKNOWN:${localRes.reason}`));
       }
       // localRes.kind === 'fallback' (confirmed NOT executed locally) -> fall through to Cloud Relay!
       this.log(`local direct skipped (${localRes.reason}); falling back to Cloud Relay`);
     }
 
-    await this.connect();
+    try {
+      await this.connect();
+    } catch (err) {
+      throw markFailed(err instanceof Error ? err : new Error(String(err)));
+    }
     const ws = this.ws;
     if (!ws || ws.readyState !== WS_OPEN) {
-      throw new Error('RELAY_NOT_CONNECTED');
+      throw markFailed(new Error('RELAY_NOT_CONNECTED'));
     }
     const reqId = operationId;
-    return await new Promise<RelayCommandAck>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingCommands.delete(reqId);
-        reject(new Error(`COMMAND_TIMEOUT:${commandType}`));
-      }, timeoutMs);
-      this.pendingCommands.set(reqId, { resolve, reject, timer });
-      try {
-        ws.send(JSON.stringify({ type: 'command', reqId, commandType, payload }));
-      } catch (err) {
-        clearTimeout(timer);
-        this.pendingCommands.delete(reqId);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
+    try {
+      const res = await new Promise<RelayCommandAck>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pendingCommands.delete(reqId);
+          reject(new Error(`COMMAND_TIMEOUT:${commandType}`));
+        }, timeoutMs);
+        this.pendingCommands.set(reqId, { resolve, reject, timer });
+        try {
+          ws.send(JSON.stringify({ type: 'command', reqId, commandType, payload }));
+        } catch (err) {
+          clearTimeout(timer);
+          this.pendingCommands.delete(reqId);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+      return markSuccess(res.disposition);
+    } catch (err) {
+      return markFailed(err instanceof Error ? err : new Error(String(err)));
+    }
   }
 
   async updateProgress(params: {
@@ -1382,38 +1478,389 @@ export class VifayaRelayClient {
     return await this.sendCommand('push_text_card', payload, 25_000);
   }
 
+  private detectSafeMediaMime(bytes: Buffer): { mimeType: string; kind: 'image' | 'gif' | 'video' } | null {
+    if (bytes.length < 12) return null;
+    // Reject SVG / HTML / XML text payloads explicitly
+    const headAscii = bytes.subarray(0, Math.min(256, bytes.length)).toString('utf8').trimStart().toLowerCase();
+    if (
+      headAscii.startsWith('<svg') ||
+      headAscii.startsWith('<?xml') ||
+      headAscii.startsWith('<!doctype') ||
+      headAscii.startsWith('<html')
+    ) {
+      return null;
+    }
+    if (
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    ) {
+      return { mimeType: 'image/png', kind: 'image' };
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return { mimeType: 'image/jpeg', kind: 'image' };
+    }
+    const sig6 = bytes.subarray(0, 6).toString('ascii');
+    if (sig6 === 'GIF87a' || sig6 === 'GIF89a') {
+      return { mimeType: 'image/gif', kind: 'gif' };
+    }
+    if (
+      bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return { mimeType: 'image/webp', kind: 'image' };
+    }
+    if (bytes.subarray(4, 8).toString('ascii') === 'ftyp') {
+      const brand = bytes.subarray(8, 12).toString('ascii');
+      if (brand === 'qt  ') {
+        return { mimeType: 'video/quicktime', kind: 'video' };
+      }
+      return { mimeType: 'video/mp4', kind: 'video' };
+    }
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+      return { mimeType: 'video/webm', kind: 'video' };
+    }
+    return null;
+  }
+
+  async uploadMediaAsset(
+    bytes: Buffer,
+    contentType: string,
+    opts?: { filename?: string; durationMs?: number }
+  ): Promise<UploadedMediaAsset> {
+    const qs = new URLSearchParams({ deviceId: this.deviceId });
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.token}`,
+      'Content-Type': contentType,
+    };
+    if (opts?.filename) headers['X-Media-Filename'] = opts.filename.slice(0, 120);
+    if (typeof opts?.durationMs === 'number' && Number.isFinite(opts.durationMs)) {
+      headers['X-Media-Duration-Ms'] = String(Math.max(100, Math.round(opts.durationMs)));
+    }
+    const resp = await this.fetchImpl(`${this.apiBase}/api/devices/v1/mcp/media?${qs.toString()}`, {
+      method: 'POST',
+      headers,
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!resp.ok || typeof data.assetId !== 'string') {
+      throw new Error(`MEDIA_UPLOAD_FAILED_${resp.status}:${String(data.code ?? 'ERROR')}`);
+    }
+    return {
+      assetId: data.assetId,
+      mimeType: typeof data.mimeType === 'string' ? data.mimeType : contentType,
+      sizeBytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : bytes.length,
+      expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : '',
+    };
+  }
+
+  async showMedia(params: {
+    filePath?: string;
+    imageBase64?: string;
+    mediaBase64?: string;
+    assetId?: string;
+    mediaKind?: 'image' | 'gif' | 'video';
+    slotId?: number;
+    fps?: number;
+    durationSec?: number;
+    fit?: 'cover' | 'contain';
+    loop?: boolean;
+  }): Promise<RelayCommandAck & { assetId?: string; mediaKind?: string }> {
+    const slotId =
+      typeof params.slotId === 'number' && Number.isInteger(params.slotId)
+        ? Math.max(0, Math.min(15, params.slotId))
+        : 0;
+    const extra: Record<string, unknown> = { slotId };
+    if (typeof params.fps === 'number' && Number.isFinite(params.fps)) {
+      extra.fps = Math.max(6, Math.min(15, Math.round(params.fps)));
+    }
+    if (typeof params.durationSec === 'number' && Number.isFinite(params.durationSec)) {
+      if (params.durationSec < 2 || params.durationSec > 6) {
+        throw new Error('VIDEO_DURATION_OUT_OF_RANGE: durationSec must be between 2 and 6 seconds');
+      }
+      extra.durationSec = Number(params.durationSec.toFixed(2));
+    }
+    if (params.fit === 'cover' || params.fit === 'contain') {
+      extra.fit = params.fit;
+    }
+    if (typeof params.loop === 'boolean') {
+      extra.loop = params.loop;
+    }
+
+    if (params.assetId && params.assetId.trim()) {
+      const assetId = params.assetId.trim();
+      if (!/^[a-zA-Z0-9._-]{8,128}$/.test(assetId)) {
+        throw new Error('INVALID_ASSET_ID: assetId format is invalid');
+      }
+      if (params.mediaKind) extra.mediaKind = params.mediaKind;
+      const ack = await this.sendCommand('push_media', { ...extra, assetId }, 30_000);
+      return { ...ack, assetId, mediaKind: params.mediaKind };
+    }
+
+    let rawBytes: Buffer;
+    let filename: string | undefined;
+    const base64Input = params.imageBase64?.trim() || params.mediaBase64?.trim() || '';
+    if (params.filePath && params.filePath.trim()) {
+      const target = params.filePath.trim();
+      if (/^https?:\/\//i.test(target)) {
+        throw new Error('UNSUPPORTED_REMOTE_URL: provide a local filePath, base64 payload, or assetId');
+      }
+      rawBytes = await readFile(target);
+      filename = target.split(/[\\/]/).pop();
+    } else if (base64Input) {
+      const cleaned = base64Input.replace(/^data:[^;]+;base64,/i, '');
+      rawBytes = Buffer.from(cleaned, 'base64');
+    } else {
+      throw new Error('INVALID_MEDIA: provide filePath, imageBase64, mediaBase64, or assetId');
+    }
+
+    const detected = this.detectSafeMediaMime(rawBytes);
+    const kind = detected?.kind ?? params.mediaKind ?? 'image';
+    const maxBytes = kind === 'video' ? 20 * 1024 * 1024 : 4 * 1024 * 1024;
+    if (rawBytes.length === 0 || rawBytes.length > maxBytes) {
+      throw new Error(
+        kind === 'video'
+          ? 'INVALID_MEDIA_SIZE: short video must be 1B..20MB'
+          : 'INVALID_MEDIA_SIZE: image must be 1B..4MB'
+      );
+    }
+    if (detected === null && rawBytes.length >= 12) {
+      const head = rawBytes.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
+      if (head.startsWith('<svg') || head.startsWith('<?xml') || head.startsWith('<html') || head.startsWith('<!doctype')) {
+        throw new Error('UNSUPPORTED_MEDIA_TYPE: SVG/HTML/XML payloads are rejected');
+      }
+    }
+
+    const INLINE_LIMIT_BYTES = 40 * 1024;
+    if (kind === 'video' || rawBytes.length > INLINE_LIMIT_BYTES) {
+      if (detected) {
+        try {
+          const uploaded = await this.uploadMediaAsset(rawBytes, detected.mimeType, {
+            filename,
+            durationMs:
+              typeof params.durationSec === 'number' ? Math.round(params.durationSec * 1000) : undefined,
+          });
+          const ack = await this.sendCommand(
+            'push_media',
+            { ...extra, assetId: uploaded.assetId, mediaKind: kind },
+            30_000
+          );
+          return { ...ack, assetId: uploaded.assetId, mediaKind: kind };
+        } catch (err) {
+          if (kind === 'video') {
+            throw err;
+          }
+          // Non-video image fallback to inline base64 when temporary upload endpoint is unavailable
+        }
+      } else if (kind === 'video') {
+        throw new Error('UNSUPPORTED_MEDIA_TYPE: short video must be MP4, MOV, or WebM');
+      }
+    }
+
+    const ack = await this.sendCommand(
+      'push_media',
+      {
+        ...extra,
+        mediaKind: kind,
+        imageB64: rawBytes.toString('base64'),
+      },
+      30_000
+    );
+    return { ...ack, mediaKind: kind };
+  }
+
   async showImage(params: {
     filePath?: string;
     imageBase64?: string;
     slotId?: number;
   }): Promise<RelayCommandAck> {
-    let rawBytes: Buffer;
-    if (params.filePath && params.filePath.trim()) {
-      const target = params.filePath.trim();
-      if (/^https?:\/\//i.test(target)) {
-        throw new Error('UNSUPPORTED_REMOTE_URL: provide a local filePath or imageBase64');
+    return await this.showMedia({
+      filePath: params.filePath,
+      imageBase64: params.imageBase64,
+      slotId: params.slotId,
+      mediaKind: 'image',
+    });
+  }
+
+  private normalizeMetricCard(raw: MetricCardV1): MetricCardV1 {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('INVALID_METRIC: metric must be an object');
+    }
+    if (raw.version !== undefined && raw.version !== 1) {
+      throw new Error('INVALID_METRIC_VERSION: only MetricCard version 1 is supported');
+    }
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    const label = typeof raw.label === 'string' ? raw.label.replace(/\s+/g, ' ').trim() : '';
+    if (!id || !/^[A-Za-z0-9._:-]{1,48}$/.test(id)) {
+      throw new Error('INVALID_METRIC_ID: id must be 1..48 alphanumeric/._:- characters');
+    }
+    if (!label || label.length > 24) {
+      throw new Error('INVALID_METRIC_LABEL: label is required (1..24 chars)');
+    }
+    if (typeof raw.value !== 'number' || !Number.isFinite(raw.value)) {
+      throw new Error('INVALID_METRIC_VALUE: value must be a finite number');
+    }
+    if (
+      raw.observedAt !== undefined &&
+      (typeof raw.observedAt !== 'number' || !Number.isFinite(raw.observedAt) || raw.observedAt <= 0)
+    ) {
+      throw new Error('INVALID_METRIC_OBSERVED_AT: observedAt must be a positive epoch ms number');
+    }
+
+    const out: MetricCardV1 = {
+      version: 1,
+      id,
+      label,
+      value: raw.value,
+      observedAt: typeof raw.observedAt === 'number' ? Math.round(raw.observedAt) : Date.now(),
+    };
+
+    if (raw.unit !== undefined) {
+      if (typeof raw.unit !== 'string' || !raw.unit.trim() || raw.unit.trim().length > 12) {
+        throw new Error('INVALID_METRIC_UNIT: unit must be a 1..12 char string');
       }
-      rawBytes = await readFile(target);
-    } else if (params.imageBase64 && params.imageBase64.trim()) {
-      const cleaned = params.imageBase64.trim().replace(/^data:[^;]+;base64,/i, '');
-      rawBytes = Buffer.from(cleaned, 'base64');
+      out.unit = raw.unit.trim();
+    }
+    if (raw.precision !== undefined) {
+      if (typeof raw.precision !== 'number' || !Number.isInteger(raw.precision) || raw.precision < 0 || raw.precision > 6) {
+        throw new Error('INVALID_METRIC_PRECISION: precision must be an integer 0..6');
+      }
+      out.precision = raw.precision;
+    }
+    if (raw.min !== undefined) {
+      if (typeof raw.min !== 'number' || !Number.isFinite(raw.min)) {
+        throw new Error('INVALID_METRIC_RANGE: min must be a finite number');
+      }
+      out.min = raw.min;
+    }
+    if (raw.max !== undefined) {
+      if (typeof raw.max !== 'number' || !Number.isFinite(raw.max)) {
+        throw new Error('INVALID_METRIC_RANGE: max must be a finite number');
+      }
+      out.max = raw.max;
+    }
+    if (out.min !== undefined && out.max !== undefined && !(out.max > out.min)) {
+      throw new Error('INVALID_METRIC_RANGE: max must be greater than min');
+    }
+    if (raw.staleAfterSec !== undefined) {
+      if (
+        typeof raw.staleAfterSec !== 'number' ||
+        !Number.isFinite(raw.staleAfterSec) ||
+        raw.staleAfterSec < 10 ||
+        raw.staleAfterSec > 86_400
+      ) {
+        throw new Error('INVALID_METRIC_STALE_SEC: staleAfterSec must be 10..86400');
+      }
+      out.staleAfterSec = Math.round(raw.staleAfterSec);
+    }
+    if (raw.status !== undefined) {
+      if (raw.status !== 'normal' && raw.status !== 'good' && raw.status !== 'warn' && raw.status !== 'critical') {
+        throw new Error('INVALID_METRIC_STATUS: status must be normal | good | warn | critical');
+      }
+      out.status = raw.status;
+    }
+    if (raw.layout !== undefined) {
+      if (raw.layout !== 'number' && raw.layout !== 'ring' && raw.layout !== 'sparkline') {
+        throw new Error('INVALID_METRIC_LAYOUT: layout must be number | ring | sparkline');
+      }
+      if (raw.layout === 'ring') {
+        const min = out.min ?? 0;
+        const max = out.max ?? 100;
+        if (!(max > min)) {
+          throw new Error('INVALID_METRIC_RANGE: ring layout requires max > min');
+        }
+        out.min = min;
+        out.max = max;
+      }
+      out.layout = raw.layout;
+    }
+    if (raw.delta !== undefined) {
+      if (
+        !raw.delta ||
+        typeof raw.delta !== 'object' ||
+        typeof raw.delta.value !== 'number' ||
+        !Number.isFinite(raw.delta.value) ||
+        (raw.delta.unit !== 'percent' && raw.delta.unit !== 'absolute')
+      ) {
+        throw new Error('INVALID_METRIC_DELTA: delta requires finite value and unit percent | absolute');
+      }
+      out.delta = {
+        value: raw.delta.value,
+        unit: raw.delta.unit,
+        ...(typeof raw.delta.period === 'string' && raw.delta.period.trim()
+          ? { period: raw.delta.period.trim().slice(0, 12) }
+          : {}),
+      };
+    }
+    if (raw.history !== undefined) {
+      if (
+        !Array.isArray(raw.history) ||
+        raw.history.length < 2 ||
+        raw.history.length > 60 ||
+        !raw.history.every(n => typeof n === 'number' && Number.isFinite(n))
+      ) {
+        throw new Error('INVALID_METRIC_HISTORY: history must be 2..60 finite numbers');
+      }
+      out.history = raw.history;
+    }
+    return out;
+  }
+
+  async showMetric(params: {
+    metric?: MetricCardV1;
+    symbol?: string;
+  }): Promise<RelayCommandAck & { metric: MetricCardV1 }> {
+    let metric: MetricCardV1;
+    if (params.symbol && params.symbol.trim()) {
+      const resp = await this.fetchImpl(
+        `${this.apiBase}/api/devices/v1/metrics/quote?symbol=${encodeURIComponent(params.symbol.trim())}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${this.workspaceToken}` },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      const data = (await resp.json().catch(() => ({}))) as { metric?: MetricCardV1; code?: string };
+      if (!resp.ok || !data.metric) {
+        throw new Error(`METRIC_QUOTE_FAILED_${resp.status}:${String(data.code ?? 'ERROR')}`);
+      }
+      metric = this.normalizeMetricCard(data.metric);
+    } else if (params.metric) {
+      metric = this.normalizeMetricCard(params.metric);
     } else {
-      throw new Error('INVALID_MEDIA: provide filePath or imageBase64');
+      throw new Error('INVALID_METRIC: provide metric object or symbol');
     }
-    if (rawBytes.length === 0 || rawBytes.length > 4 * 1024 * 1024) {
-      throw new Error('INVALID_MEDIA_SIZE: image must be 1B..4MB');
+    const ack = await this.sendCommand('push_metric', { metric }, 25_000);
+    return { ...ack, metric };
+  }
+
+  async watchMetric(params: {
+    symbol: string;
+    intervalSec?: number;
+  }): Promise<RelayCommandAck & { symbol: string; intervalSec: number }> {
+    const rawSym = String(params.symbol ?? '').trim();
+    if (!rawSym) {
+      throw new Error('INVALID_METRIC_SYMBOL: symbol is required');
     }
-    const slotId = typeof params.slotId === 'number' && Number.isInteger(params.slotId)
-      ? Math.max(0, Math.min(15, params.slotId))
-      : 0;
-    return await this.sendCommand(
-      'push_media',
-      {
-        slotId,
-        imageB64: rawBytes.toString('base64'),
-      },
-      30_000
-    );
+    const symbol =
+      rawSym.toLowerCase() === 'local:ai-usage'
+        ? 'local:ai-usage'
+        : rawSym.toUpperCase().slice(0, 24);
+    const intervalSec = Math.max(30, Math.min(3600, Math.round(params.intervalSec ?? 60)));
+    const ack = await this.sendCommand('watch_metric', { symbol, intervalSec }, 25_000);
+    return { ...ack, symbol, intervalSec };
+  }
+
+  async stopMetric(symbol?: string): Promise<RelayCommandAck & { stopped: string }> {
+    const cleaned = symbol?.trim() ? symbol.trim().slice(0, 32) : undefined;
+    const ack = await this.sendCommand('stop_metric', cleaned ? { symbol: cleaned } : {}, 15_000);
+    return { ...ack, stopped: cleaned ?? 'all' };
   }
 
   async setReminder(params: {

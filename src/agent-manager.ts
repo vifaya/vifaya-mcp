@@ -51,6 +51,10 @@ export interface AgentStateRecord {
   deviceName: string;
   runner: DaemonRunnerKind;
   runnerPath: string | null;
+  manifestPath?: string;
+  runnerExecutable?: string;
+  runnerArgs?: string[];
+  runnerInput?: 'stdin' | 'arg';
   /** Stored ONLY in 0600 state.json (never in plist) and ONLY when runner === 'cmd'. */
   customCmd?: string;
   nodePath: string;
@@ -182,12 +186,6 @@ export function agentPlistPath(
 ): string {
   const dir = launchAgentsDir || join(homedir(), 'Library', 'LaunchAgents');
   return join(dir, `${agentLaunchdLabel(instanceId)}.plist`);
-}
-
-export function isSupportedVoiceRunnerForClient(
-  client: string
-): client is 'codex' | 'claude' | 'gemini' {
-  return client === 'codex' || client === 'claude' || client === 'gemini';
 }
 
 function escapeXml(value: string): string {
@@ -597,10 +595,8 @@ export function renderLaunchAgentPlist(params: {
   homeDir?: string;
   storeDir?: string;
   stagingApiBase?: string;
-  codexProject?: string;
-  codexModel?: string;
-  claudeModel?: string;
-  geminiModel?: string;
+  manifestPath?: string;
+  runnerExecutable?: string;
 }): string {
   const args = [
     params.nodePath,
@@ -621,17 +617,11 @@ export function renderLaunchAgentPlist(params: {
   if (params.storeDir) {
     args.push('--store-dir', params.storeDir);
   }
-  if (params.codexProject) {
-    args.push('--codex-project', params.codexProject);
+  if (params.manifestPath) {
+    args.push('--manifest', params.manifestPath);
   }
-  if (params.codexModel) {
-    args.push('--codex-model', params.codexModel);
-  }
-  if (params.claudeModel) {
-    args.push('--claude-model', params.claudeModel);
-  }
-  if (params.geminiModel) {
-    args.push('--gemini-model', params.geminiModel);
+  if (params.runnerExecutable) {
+    args.push('--exec', params.runnerExecutable);
   }
 
   const argsXml = args.map(a => `    <string>${escapeXml(a)}</string>`).join('\n');
@@ -747,10 +737,11 @@ export async function installAgent(opts: {
   workdir?: string;
   sandbox?: 'read-only' | 'workspace-write';
   customCmd?: string;
-  codexProject?: string;
-  codexModel?: string;
-  claudeModel?: string;
-  geminiModel?: string;
+  manifestPath?: string;
+  executable?: string;
+  runnerArgs?: string[];
+  runnerInput?: 'stdin' | 'arg';
+  trustedOnly?: boolean;
   cliPath: string;
   nodePath?: string;
   storeDir?: string;
@@ -758,7 +749,6 @@ export async function installAgent(opts: {
   platform?: NodeJS.Platform;
   uid?: number;
   execCommand?: ExecCommandFn;
-  executableOverrides?: Partial<Record<'codex' | 'claude' | 'gemini', string>>;
   /** Milliseconds to poll lockfile after `launchctl bootstrap` to distinguish `running` vs `installed`. */
   startupVerifyMs?: number;
 }): Promise<AgentInstallResult> {
@@ -776,7 +766,7 @@ export async function installAgent(opts: {
 
   const inferredRunner: DaemonRunnerKind =
     opts.runner ??
-    (isSupportedVoiceRunnerForClient(profile.client) ? profile.client : 'demo');
+    (opts.manifestPath || opts.executable ? 'process' : opts.customCmd ? 'cmd' : 'demo');
   if (!VALID_DAEMON_RUNNERS.includes(inferredRunner)) {
     throw new Error(`INVALID_RUNNER:${String(inferredRunner)}`);
   }
@@ -822,17 +812,21 @@ export async function installAgent(opts: {
 
   // H7: Only accept customCmd when runner === 'cmd'
   const effectiveCustomCmd = inferredRunner === 'cmd' ? opts.customCmd?.trim() : undefined;
+  const effectiveManifestPath =
+    inferredRunner === 'process' && opts.manifestPath?.trim()
+      ? resolve(opts.manifestPath.trim())
+      : undefined;
+  const effectiveExecutable =
+    inferredRunner === 'process' && opts.executable?.trim()
+      ? opts.executable.trim()
+      : undefined;
 
-  // H8: Use trustedOnly realpath resolution for persistent LaunchAgent installs (unless test override given)
-  const hasExplicitOverride = Boolean(
-    inferredRunner !== 'demo' &&
-      inferredRunner !== 'cmd' &&
-      opts.executableOverrides?.[inferredRunner]
-  );
+  // H8: Use trustedOnly realpath resolution for persistent LaunchAgent installs unless explicitly opted out in tests
   const probe = await probeRunner(inferredRunner, {
     customCmd: effectiveCustomCmd,
-    trustedOnly: !hasExplicitOverride,
-    executableOverrides: opts.executableOverrides,
+    manifestPath: effectiveManifestPath,
+    executable: effectiveExecutable,
+    trustedOnly: opts.trustedOnly ?? true,
   });
   if (!probe.ok) {
     return {
@@ -872,6 +866,10 @@ export async function installAgent(opts: {
       deviceName: entry.name,
       runner: inferredRunner,
       runnerPath: probe.executablePath ?? null,
+      ...(effectiveManifestPath ? { manifestPath: effectiveManifestPath } : {}),
+      ...(effectiveExecutable ? { runnerExecutable: effectiveExecutable } : {}),
+      ...(opts.runnerArgs ? { runnerArgs: opts.runnerArgs } : {}),
+      ...(opts.runnerInput ? { runnerInput: opts.runnerInput } : {}),
       ...(effectiveCustomCmd ? { customCmd: effectiveCustomCmd } : {}),
       nodePath,
       cliPath: stableCliPath,
@@ -919,10 +917,8 @@ export async function installAgent(opts: {
     envPath: buildMinimalAgentPath(nodePath, probe.executablePath ?? null),
     storeDir: opts.storeDir,
     stagingApiBase: profile.env === 'staging' ? profile.apiBase : undefined,
-    codexProject: opts.codexProject,
-    codexModel: opts.codexModel,
-    claudeModel: opts.claudeModel,
-    geminiModel: opts.geminiModel,
+    manifestPath: effectiveManifestPath,
+    runnerExecutable: effectiveExecutable,
   });
 
   const execCmd = opts.execCommand ?? defaultExecCommand;
@@ -1108,7 +1104,7 @@ export async function getAgentStatus(opts: {
   deviceSelector?: string;
   storeDir?: string;
   launchAgentsDir?: string;
-  executableOverrides?: Partial<Record<'codex' | 'claude' | 'gemini', string>>;
+  executable?: string;
 }): Promise<AgentStatusResult> {
   const { entry, instanceId } = await resolveProfileTarget(
     opts.profileName,
@@ -1133,14 +1129,10 @@ export async function getAgentStatus(opts: {
 
   let runnerAvailable = false;
   if (state?.runner) {
-    const overrides =
-      opts.executableOverrides ??
-      (state.runnerPath && state.runner !== 'demo' && state.runner !== 'cmd'
-        ? { [state.runner]: state.runnerPath }
-        : undefined);
     const probe = await probeRunner(state.runner, {
       customCmd: state.customCmd,
-      executableOverrides: overrides,
+      manifestPath: state.manifestPath,
+      executable: opts.executable ?? state.runnerPath ?? state.runnerExecutable,
     });
     runnerAvailable = probe.ok;
   }
@@ -1189,10 +1181,11 @@ export async function runManagedAgent(opts: {
   workdir?: string;
   sandbox?: 'read-only' | 'workspace-write';
   customCmd?: string;
-  codexProject?: string;
-  codexModel?: string;
-  claudeModel?: string;
-  geminiModel?: string;
+  manifestPath?: string;
+  executable?: string;
+  runnerArgs?: string[];
+  runnerInput?: 'stdin' | 'arg';
+  trustedOnly?: boolean;
   label?: string;
   locale?: string;
   storeDir?: string;
@@ -1201,7 +1194,6 @@ export async function runManagedAgent(opts: {
   execCommand?: ExecCommandFn;
   webSocketFactory?: RelayClientOptions['webSocketFactory'];
   fetchFn?: RelayClientOptions['fetchFn'];
-  executableOverrides?: Partial<Record<'codex' | 'claude' | 'gemini', string>>;
   killGraceMs?: number;
   log?: (msg: string) => void;
   stopSignal?: AbortSignal;
@@ -1269,7 +1261,7 @@ export async function runManagedAgent(opts: {
     const runner: DaemonRunnerKind =
       opts.runner ??
       existingState?.runner ??
-      (isSupportedVoiceRunnerForClient(profile.client) ? profile.client : 'demo');
+      (opts.manifestPath || opts.executable ? 'process' : opts.customCmd ? 'cmd' : 'demo');
     if (!VALID_DAEMON_RUNNERS.includes(runner)) {
       throw new Error(`INVALID_RUNNER:${String(runner)}`);
     }
@@ -1281,15 +1273,16 @@ export async function runManagedAgent(opts: {
     await ensureWorkdirAccessible(workdir, !isCustomWorkdir && !existingState?.workdir);
 
     // H8: Reuse verified pinned runnerPath from state.json when available
-    const effectiveOverrides = {
-      ...(existingState?.runnerPath &&
-      runner !== 'demo' &&
-      runner !== 'cmd' &&
-      existingState.runner === runner
-        ? { [runner]: existingState.runnerPath }
-        : {}),
-      ...(opts.executableOverrides ?? {}),
-    };
+    const effectiveManifestPath =
+      runner === 'process' ? opts.manifestPath || existingState?.manifestPath : undefined;
+    const effectiveExecutable =
+      runner === 'process'
+        ? opts.executable || existingState?.runnerPath || existingState?.runnerExecutable
+        : undefined;
+    const effectiveRunnerArgs =
+      runner === 'process' ? opts.runnerArgs || existingState?.runnerArgs : undefined;
+    const effectiveRunnerInput =
+      runner === 'process' ? opts.runnerInput || existingState?.runnerInput : undefined;
     // H7: Load customCmd from 0600 state.json when runner === 'cmd'
     const effectiveCustomCmd =
       runner === 'cmd' ? opts.customCmd || existingState?.customCmd : undefined;
@@ -1351,22 +1344,15 @@ export async function runManagedAgent(opts: {
       }
     };
 
-    // Only the local runner needs the resume ID. Scope it to this grant and project.
-    const scope = createHash('sha256').update(JSON.stringify([instanceId, entry.tokenId, workdir])).digest('hex');
-    const threadFile = runner === 'codex' && process.platform === 'darwin'
-      ? join(resolveStoreDir(opts.storeDir), 'agents', scope + '.thread')
-      : undefined;
     const daemon = new VifayaBotDaemon(relay, {
-      threadFile,
       runner,
       workdir,
       customCmd: effectiveCustomCmd,
-      codexSandbox: opts.sandbox === 'workspace-write' ? 'workspace-write' : 'read-only',
-      codexProject: opts.codexProject,
-      codexModel: opts.codexModel,
-      claudeModel: opts.claudeModel,
-      geminiModel: opts.geminiModel,
-      executableOverrides: effectiveOverrides,
+      manifestPath: effectiveManifestPath,
+      executable: effectiveExecutable,
+      runnerArgs: effectiveRunnerArgs,
+      runnerInput: effectiveRunnerInput,
+      trustedOnly: opts.trustedOnly,
       killGraceMs: opts.killGraceMs,
       deviceLabel: `${entry.alias} (${entry.name})`,
       log,

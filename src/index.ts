@@ -8,6 +8,7 @@ export * from './credentials-store.js';
 export * from './pairing-client.js';
 export * from './device-registry.js';
 export * from './mcp-server.js';
+export * from './agents/manifest.js';
 export * from './daemon-runner.js';
 export * from './badge-cli.js';
 export * from './agent-manager.js';

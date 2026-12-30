@@ -185,8 +185,8 @@ test('MCP Server full voice-to-bot loop: voice notification -> wait -> progress 
     assert.equal(initResp.result.serverInfo.name, '@vifaya/mcp-server');
 
     const toolsResp = await server.handleJsonRpcMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    // Agent token without workspace:read/write scopes hides workspace tools (10 badge tools incl. badge_list_devices)
-    assert.equal(toolsResp.result.tools.length, 10);
+    // Agent token without workspace:read/write scopes hides workspace tools (18 badge tools)
+    assert.equal(toolsResp.result.tools.length, 18);
     assert.ok(!toolsResp.result.tools.some(t => t.name.startsWith('workspace_')));
     const deniedWs = await server.handleJsonRpcMessage({
       jsonrpc: '2.0',
@@ -495,9 +495,9 @@ test('MCP raw voice fallback matches all 48 four-language vectors, rejects low-c
     await relay.connect();
     await new Promise(r => setTimeout(r, 20));
 
-    // Dynamic tools/list exposes all 11 tools when token has workspace:read
+    // Dynamic tools/list exposes all 19 tools when token has workspace:read
     const toolsResp = await server.handleJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-    assert.equal(toolsResp.result.tools.length, 11);
+    assert.equal(toolsResp.result.tools.length, 19);
 
     // A) AUTO reminder -> sets remind_set(300) and NEVER enqueues to Bot
     nextAsr = { text: '倒计时 5 分钟', confidence: 0.92, provider: 'cloud' };
@@ -539,25 +539,35 @@ test('MCP raw voice fallback matches all 48 four-language vectors, rejects low-c
   }
 });
 
-test('MCP badge_show_text/image, deliveryId dedup, timeout cancelInteraction, and Gemini agent runner roundtrip', async () => {
+test('MCP badge_show_text/image, deliveryId dedup, timeout cancelInteraction, and generic process runner roundtrip', async () => {
   const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
 
-  const tmpDir = mkdtempSync(join(tmpdir(), 'vifaya-mcp-gemini-'));
-  const fakeGemini = join(tmpDir, 'fake-gemini.mjs');
+  const tmpDir = mkdtempSync(join(tmpdir(), 'vifaya-mcp-proc-'));
+  const fakeAgent = join(tmpDir, 'fake-agent.mjs');
   writeFileSync(
-    fakeGemini,
+    fakeAgent,
     `#!/usr/bin/env node
-const prompt = process.argv.at(-1) || '';
-if (prompt.includes('Output ONLY a raw JSON object')) {
-  process.stdout.write(JSON.stringify({ title: 'Gemini Plan', options: ['Quick Fix', 'Deep Audit'], details: ['fast', 'deep'] }));
-} else {
-  process.stdout.write('Applied Quick Fix cleanly\\nAll checks green');
-}
+const url = process.env.VIFAYA_BADGE_BRIDGE_URL;
+const tok = process.env.VIFAYA_BADGE_BRIDGE_TOKEN;
+const headers = { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' };
+const choiceResp = await fetch(url + '/choice', {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ title: 'Agent Plan', options: ['Quick Fix', 'Deep Audit'] }),
+});
+const choice = await choiceResp.json();
+const confirmResp = await fetch(url + '/confirm', {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({ title: 'Run ' + choice.selectedOption + '?' }),
+});
+await confirmResp.json();
+process.stdout.write('Applied Quick Fix cleanly\\nAll checks green');
 `
   );
-  chmodSync(fakeGemini, 0o755);
+  chmodSync(fakeAgent, 0o755);
   const sampleImg = join(tmpDir, 'dot.png');
   writeFileSync(sampleImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
 
@@ -673,19 +683,19 @@ if (prompt.includes('Output ONLY a raw JSON object')) {
     );
     assert.ok(cancelFwd);
 
-    // 5) Gemini runner executes Plan -> Choice -> Confirm -> Exec -> Done with distinct reqIds
+    // 5) Generic process runner executes Bridge Choice -> Confirm -> Done with distinct reqIds
     forwarded.length = 0;
     autoReplyInteractive = true;
     const daemon = new VifayaBotDaemon(relay, {
-      runner: 'gemini',
+      runner: 'process',
       workdir: tmpDir,
-      executableOverrides: { gemini: fakeGemini },
+      executable: fakeAgent,
       choiceTimeoutSec: 5,
       confirmTimeoutSec: 5,
       log: () => {},
     });
     const taskRes = await daemon.handleVoiceCommand({
-      id: 'vc_gemini_1',
+      id: 'vc_proc_1',
       transcript: 'Check repo health',
       locale: 'en-US',
       pttSeq: 9,
@@ -694,7 +704,6 @@ if (prompt.includes('Output ONLY a raw JSON object')) {
       receivedAt: new Date().toISOString(),
     });
     assert.equal(taskRes.status, 'done');
-    assert.equal(taskRes.selectedOption, 'Quick Fix');
     assert.equal(taskRes.summary, 'All checks green');
     const choiceCmd = forwarded.find(m => m.commandType === 'aibot_state' && m.payload.state === BOT_STATE.CHOICE);
     const confirmCmd = forwarded.find(m => m.commandType === 'aibot_state' && m.payload.state === BOT_STATE.CONFIRM);

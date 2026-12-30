@@ -95,6 +95,82 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'badge_list_voice_commands',
+    description:
+      'Use when you want a non-blocking snapshot of active (pending/leased/running) K1 voice commands in the badge voice inbox.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device: DEVICE_SELECTOR_PROP,
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'badge_ack_voice_command',
+    description:
+      'Use after claiming a voice command to transition its task lifecycle (running, completed, or failed). Fails closed if the taskId does not exist or is already terminal.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device: DEVICE_SELECTOR_PROP,
+        taskId: {
+          type: 'string',
+          description: 'Voice command taskId returned by badge_wait_voice_command or badge_list_voice_commands.',
+        },
+        status: {
+          type: 'string',
+          enum: ['running', 'completed', 'failed'],
+          description: 'Canonical voice task status transition.',
+        },
+        summary: {
+          type: 'string',
+          description: 'Optional concise status label or summary.',
+        },
+        error: {
+          type: 'string',
+          description: 'Optional error code/message when status=failed.',
+        },
+      },
+      required: ['taskId', 'status'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'badge_reply_voice_command',
+    description:
+      'Use when finished handling a K1 voice command to mark the task completed/failed and send the final answer/status card back to the badge.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device: DEVICE_SELECTOR_PROP,
+        taskId: {
+          type: 'string',
+          description: 'Voice command taskId being completed.',
+        },
+        state: {
+          type: 'string',
+          enum: ['done', 'error'],
+          default: 'done',
+        },
+        title: {
+          type: 'string',
+          description: 'Concise final badge title (<=32 chars recommended).',
+        },
+        detail: {
+          type: 'string',
+          description: 'Optional full reply text displayed in the companion app and optional badge card.',
+        },
+        pushCard: {
+          type: 'boolean',
+          default: true,
+        },
+      },
+      required: ['taskId', 'title'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'badge_update_progress',
     description:
       'Use during multi-step tasks to animate the VIFAYA badge outer circular progress ring and status card. Call with state=thinking/running during execution, state=done with title+detail when finished, state=error on failure, or state=idle to clear.',
@@ -255,26 +331,183 @@ export const MCP_TOOLS = [
     },
   },
   {
-    name: 'badge_show_image',
+    name: 'badge_show_media',
     description:
-      'Use when the user asks to display a local PNG/JPEG/GIF image (via local filePath or imageBase64, <=4MB; remote URLs are rejected) on the 360x360 circular VIFAYA badge screen. Requires device:push_media scope.',
+      'Use when the user asks to display a local image (PNG/JPEG/WebP), animated GIF, or 2-6s short video clip (MP4/MOV/WebM) on the 360x360 circular VIFAYA badge screen via local filePath, base64, or uploaded assetId. Remote URLs and SVG/HTML are rejected.',
     inputSchema: {
       type: 'object',
       properties: {
         device: DEVICE_SELECTOR_PROP,
         filePath: {
           type: 'string',
-          description: 'Absolute path to a local PNG/JPEG/GIF file.',
+          description: 'Absolute path to a local PNG/JPEG/GIF/WebP image or MP4/MOV/WebM short video.',
         },
         imageBase64: {
           type: 'string',
-          description: 'Base64-encoded PNG/JPEG/GIF bytes (alternative to filePath).',
+          description: 'Base64-encoded image/GIF bytes (alternative to filePath or assetId).',
+        },
+        mediaBase64: {
+          type: 'string',
+          description: 'Base64-encoded media bytes (alternative to filePath or assetId).',
+        },
+        assetId: {
+          type: 'string',
+          description: 'Private temporary R2 assetId returned by /api/devices/v1/mcp/media.',
+        },
+        mediaKind: {
+          type: 'string',
+          enum: ['image', 'gif', 'video'],
+        },
+        slotId: {
+          type: 'number',
+          description: 'Optional badge media slot index (0..15, default 0).',
+        },
+        fps: {
+          type: 'number',
+          description: 'Optional target FPS for GIF/short video transcode (6..15, default 10).',
+        },
+        durationSec: {
+          type: 'number',
+          description: 'Optional max clip duration in seconds (1..6).',
+        },
+        fit: {
+          type: 'string',
+          enum: ['cover', 'contain'],
+          default: 'cover',
+        },
+        loop: {
+          type: 'boolean',
+          default: true,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'badge_show_image',
+    description:
+      'Compatibility alias for badge_show_media. Displays a local PNG/JPEG/GIF/WebP image (via local filePath, imageBase64, or assetId, <=4MB; remote URLs are rejected) on the 360x360 circular VIFAYA badge screen.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device: DEVICE_SELECTOR_PROP,
+        filePath: {
+          type: 'string',
+          description: 'Absolute path to a local PNG/JPEG/GIF/WebP file.',
+        },
+        imageBase64: {
+          type: 'string',
+          description: 'Base64-encoded PNG/JPEG/GIF/WebP bytes (alternative to filePath).',
+        },
+        assetId: {
+          type: 'string',
+          description: 'Optional temporary media assetId.',
         },
         slotId: {
           type: 'number',
           description: 'Optional badge media slot index (0..15, default 0).',
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'badge_show_metric',
+    description:
+      'Use when the user asks to render a canonical MetricCardV1 circular data card on the VIFAYA badge (or display a built-in zero-API-key market quote symbol such as BTC-USD, ETH-USD, SOL-USD, DOGE-USD).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device: DEVICE_SELECTOR_PROP,
+        symbol: {
+          type: 'string',
+          description: 'Optional built-in market quote symbol (BTC-USD, ETH-USD, SOL-USD, DOGE-USD).',
+        },
+        metric: {
+          type: 'object',
+          description: 'Canonical MetricCardV1 object when symbol is not used.',
+          properties: {
+            version: { type: 'number', enum: [1] },
+            id: { type: 'string' },
+            label: { type: 'string' },
+            value: { type: 'number' },
+            unit: { type: 'string' },
+            precision: { type: 'number' },
+            min: { type: 'number' },
+            max: { type: 'number' },
+            delta: {
+              type: 'object',
+              properties: {
+                value: { type: 'number' },
+                unit: { type: 'string', enum: ['percent', 'absolute'] },
+                period: { type: 'string' },
+              },
+              required: ['value', 'unit'],
+            },
+            history: { type: 'array', items: { type: 'number' } },
+            status: { type: 'string', enum: ['normal', 'good', 'warn', 'critical'] },
+            layout: { type: 'string', enum: ['number', 'ring', 'sparkline'] },
+            observedAt: { type: 'number' },
+            staleAfterSec: { type: 'number' },
+          },
+          required: ['id', 'label', 'value'],
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'badge_watch_metric',
+    description:
+      'Use when the user wants the VIFAYA badge to keep refreshing a live metric at a Flash-safe interval (>=30s, default 60s), such as BTC-USD/ETH-USD/SOL-USD/DOGE-USD or local:ai-usage.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device: DEVICE_SELECTOR_PROP,
+        symbol: {
+          type: 'string',
+          description: 'Built-in metric source (BTC-USD, ETH-USD, SOL-USD, DOGE-USD, or local:ai-usage).',
+        },
+        intervalSec: {
+          type: 'number',
+          description: 'Refresh interval in seconds (clamped to 30..3600 to protect Flash wear, default 60).',
+          default: 60,
+        },
+      },
+      required: ['symbol'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'badge_stop_metric',
+    description:
+      'Use when the user asks to stop an active live metric watch on their VIFAYA badge.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device: DEVICE_SELECTOR_PROP,
+        symbol: {
+          type: 'string',
+          description: 'Optional symbol to stop; omit to stop all metric watches on the badge.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'badge_get_operation',
+    description:
+      'Use to inspect the status of a previously dispatched badge operation by operationId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device: DEVICE_SELECTOR_PROP,
+        operationId: {
+          type: 'string',
+          description: 'Operation ID returned by a prior badge command.',
+        },
+      },
+      required: ['operationId'],
       additionalProperties: false,
     },
   },
@@ -735,6 +968,71 @@ export class VifayaMcpServer {
         return cmd ? { received: true, command: cmd } : { received: false, command: null };
       }
 
+      case 'badge_list_voice_commands': {
+        const tasks = this.registry.listVoiceTasks(deviceSelector);
+        return {
+          device: deviceSelector ?? this.registry.getDefaultAlias(),
+          tasks,
+        };
+      }
+
+      case 'badge_ack_voice_command': {
+        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+        const status =
+          args.status === 'running' || args.status === 'completed' || args.status === 'failed'
+            ? args.status
+            : null;
+        if (!taskId || !status) {
+          throw new Error('INVALID_VOICE_ACK: taskId and valid status (running|completed|failed) are required');
+        }
+        const updated = this.registry.ackVoiceTask({
+          taskId,
+          device: deviceSelector,
+          status,
+          summary: typeof args.summary === 'string' ? args.summary : undefined,
+          error: typeof args.error === 'string' ? args.error : undefined,
+        });
+        return {
+          ok: true,
+          device: updated.device,
+          taskId: updated.taskId,
+          status: updated.status,
+        };
+      }
+
+      case 'badge_reply_voice_command': {
+        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+        const title = typeof args.title === 'string' ? args.title.trim() : '';
+        if (!taskId || !title) {
+          throw new Error('INVALID_VOICE_REPLY: taskId and title are required');
+        }
+        const replyState = args.state === 'error' ? 'error' : 'done';
+        const detail = typeof args.detail === 'string' ? args.detail : undefined;
+        // Transition the tracked task FIRST; fails closed if taskId is unknown or already terminal!
+        const updated = this.registry.ackVoiceTask({
+          taskId,
+          device: deviceSelector,
+          status: replyState === 'error' ? 'failed' : 'completed',
+          summary: detail ?? title,
+          ...(replyState === 'error' ? { error: title } : {}),
+        });
+        const target = this.registry.resolveDevice(updated.device);
+        await target.relay.updateProgress({
+          state: replyState === 'error' ? BOT_STATE_FROM_NAME.error : BOT_STATE_FROM_NAME.done,
+          progressPct: replyState === 'error' ? 0 : 100,
+          title,
+          detail,
+          pushCard: args.pushCard !== false && Boolean(detail?.trim()),
+        });
+        return {
+          ok: true,
+          device: target.alias,
+          taskId: updated.taskId,
+          status: updated.status,
+          state: replyState,
+        };
+      }
+
       case 'badge_update_progress': {
         const target = this.registry.resolveDevice(deviceSelector);
         const stateName = String(args.state ?? '').toLowerCase();
@@ -816,17 +1114,94 @@ export class VifayaMcpServer {
         };
       }
 
+      case 'badge_show_media':
       case 'badge_show_image': {
         const target = this.registry.resolveDevice(deviceSelector);
-        const ack = await target.relay.showImage({
+        const ack = await target.relay.showMedia({
           filePath: typeof args.filePath === 'string' ? args.filePath : undefined,
           imageBase64: typeof args.imageBase64 === 'string' ? args.imageBase64 : undefined,
+          mediaBase64: typeof args.mediaBase64 === 'string' ? args.mediaBase64 : undefined,
+          assetId: typeof args.assetId === 'string' ? args.assetId : undefined,
+          mediaKind:
+            args.mediaKind === 'image' || args.mediaKind === 'gif' || args.mediaKind === 'video'
+              ? args.mediaKind
+              : undefined,
           slotId: typeof args.slotId === 'number' ? args.slotId : undefined,
+          fps: typeof args.fps === 'number' ? args.fps : undefined,
+          durationSec: typeof args.durationSec === 'number' ? args.durationSec : undefined,
+          fit: args.fit === 'cover' || args.fit === 'contain' ? args.fit : undefined,
+          loop: typeof args.loop === 'boolean' ? args.loop : undefined,
         });
         return {
           ok: true,
           device: target.alias,
+          ...(ack.assetId ? { assetId: ack.assetId } : {}),
+          ...(ack.mediaKind ? { mediaKind: ack.mediaKind } : {}),
           ...(ack.disposition ? { disposition: ack.disposition } : {}),
+        };
+      }
+
+      case 'badge_show_metric': {
+        const target = this.registry.resolveDevice(deviceSelector);
+        const ack = await target.relay.showMetric({
+          symbol: typeof args.symbol === 'string' ? args.symbol : undefined,
+          metric:
+            args.metric && typeof args.metric === 'object'
+              ? (args.metric as unknown as import('./relay-client.js').MetricCardV1)
+              : undefined,
+        });
+        return {
+          ok: true,
+          device: target.alias,
+          metric: ack.metric,
+          ...(ack.operationId ? { operationId: ack.operationId } : {}),
+          ...(ack.disposition ? { disposition: ack.disposition } : {}),
+        };
+      }
+
+      case 'badge_watch_metric': {
+        const target = this.registry.resolveDevice(deviceSelector);
+        const symbol = typeof args.symbol === 'string' ? args.symbol.trim() : '';
+        if (!symbol) {
+          throw new Error('INVALID_METRIC_SYMBOL: symbol is required');
+        }
+        const ack = await target.relay.watchMetric({
+          symbol,
+          intervalSec: typeof args.intervalSec === 'number' ? args.intervalSec : undefined,
+        });
+        return {
+          ok: true,
+          device: target.alias,
+          symbol: ack.symbol,
+          intervalSec: ack.intervalSec,
+          ...(ack.operationId ? { operationId: ack.operationId } : {}),
+          ...(ack.disposition ? { disposition: ack.disposition } : {}),
+        };
+      }
+
+      case 'badge_stop_metric': {
+        const target = this.registry.resolveDevice(deviceSelector);
+        const ack = await target.relay.stopMetric(
+          typeof args.symbol === 'string' ? args.symbol : undefined
+        );
+        return {
+          ok: true,
+          device: target.alias,
+          stopped: ack.stopped,
+          ...(ack.operationId ? { operationId: ack.operationId } : {}),
+          ...(ack.disposition ? { disposition: ack.disposition } : {}),
+        };
+      }
+
+      case 'badge_get_operation': {
+        const target = this.registry.resolveDevice(deviceSelector);
+        const opId = typeof args.operationId === 'string' ? args.operationId.trim() : '';
+        if (!opId) throw new Error('INVALID_OPERATION_ID: operationId is required');
+        const op = target.relay.getOperation(opId);
+        if (!op) throw new Error(`OPERATION_NOT_FOUND:${opId}`);
+        return {
+          device: target.alias,
+          operation: op,
         };
       }
 

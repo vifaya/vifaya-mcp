@@ -427,7 +427,7 @@ test('Direct badge CLI subcommands work immediately with capabilities=[] and zer
   }
 });
 
-test('VifayaBotDaemon probes runner before claiming aibot and passes safe Codex flags', async () => {
+test('VifayaBotDaemon probes runner before claiming aibot and passes safe fixed manifest args', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'vifaya-daemon-probe-'));
   const { core, createHostSocket, makeAgentWsFactory } = createRealRelayHarness();
   const hostWs = createHostSocket();
@@ -443,33 +443,42 @@ test('VifayaBotDaemon probes runner before claiming aibot and passes safe Codex 
       log: () => {},
     });
     const badDaemon = new VifayaBotDaemon(relayMissing, {
-      runner: 'codex',
-      executableOverrides: { codex: join(tmp, 'nonexistent-codex-bin') },
+      runner: 'process',
+      executable: join(tmp, 'nonexistent-agent-bin'),
       log: () => {},
     });
     await assert.rejects(() => badDaemon.start(), /RUNNER_NOT_FOUND/);
     assert.equal(core.getPresence().processors.aibotReady, false);
     relayMissing.close();
 
-    // 2. Fake Codex executable captures exact CLI flags passed during Plan & Exec
-    const argsLogFile = join(tmp, 'codex-args.jsonl');
-    const fakeCodex = join(tmp, 'fake-codex.mjs');
+    // 2. Manifest-driven process runner passes fixed args + stdin without shell interpolation
+    const argsLogFile = join(tmp, 'agent-args.jsonl');
+    const fakeAgent = join(tmp, 'fake-agent.mjs');
     await writeFile(
-      fakeCodex,
+      fakeAgent,
       [
         '#!/usr/bin/env node',
-        "import { appendFileSync } from 'node:fs';",
-        `appendFileSync(${JSON.stringify(argsLogFile)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
-        "const prompt = process.argv.at(-1) || '';",
-        "if (prompt.includes('Output ONLY a raw JSON object')) {",
-        `  console.log(JSON.stringify({ title: 'Codex Plan', options: ['Quick Check', 'Full Audit'], details: ['read-only'] }));`,
-        '} else {',
-        "  console.log('All checks passed cleanly');",
-        '}',
+        "import { appendFileSync, readFileSync } from 'node:fs';",
+        "const stdin = readFileSync(0, 'utf8');",
+        `appendFileSync(${JSON.stringify(argsLogFile)}, JSON.stringify({ argv: process.argv.slice(2), stdin }) + '\\n');`,
+        "console.log('All checks passed cleanly');",
       ].join('\n'),
       { mode: 0o755 }
     );
-    await chmod(fakeCodex, 0o755);
+    await chmod(fakeAgent, 0o755);
+
+    const manifestPath = join(tmp, 'runner.json');
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'local-test-agent',
+        displayName: 'Local Test Agent',
+        executable: fakeAgent,
+        args: ['--non-interactive', '--mode', 'read-only'],
+        input: 'stdin',
+      })
+    );
 
     hostWs.onMessage(msg => {
       if (msg.type !== 'forward_command') return;
@@ -477,39 +486,6 @@ test('VifayaBotDaemon probes runner before claiming aibot and passes safe Codex 
         hostWs,
         JSON.stringify({ type: 'command_result', reqId: msg.reqId, toClientId: msg.fromClientId, ok: true })
       );
-      if (msg.commandType === 'aibot_state' && msg.payload.state === BOT_STATE.CHOICE) {
-        setTimeout(() => {
-          core.handleMessage(
-            hostWs,
-            JSON.stringify({
-              type: 'device_event',
-              eventType: 'aibot_reply',
-              payloadB64: Buffer.from([
-                msg.payload.reqId & 0xff,
-                (msg.payload.reqId >> 8) & 0xff,
-                BOT_REPLY.CHOICE,
-                0,
-              ]).toString('base64'),
-            })
-          );
-        }, 5);
-      } else if (msg.commandType === 'aibot_state' && msg.payload.state === BOT_STATE.CONFIRM) {
-        setTimeout(() => {
-          core.handleMessage(
-            hostWs,
-            JSON.stringify({
-              type: 'device_event',
-              eventType: 'aibot_reply',
-              payloadB64: Buffer.from([
-                msg.payload.reqId & 0xff,
-                (msg.payload.reqId >> 8) & 0xff,
-                BOT_REPLY.APPROVE,
-                0,
-              ]).toString('base64'),
-            })
-          );
-        }, 5);
-      }
     });
 
     const relayOk = new VifayaRelayClient({
@@ -520,19 +496,17 @@ test('VifayaBotDaemon probes runner before claiming aibot and passes safe Codex 
       log: () => {},
     });
     const goodDaemon = new VifayaBotDaemon(relayOk, {
-      runner: 'codex',
+      runner: 'process',
       workdir: join(tmp, 'isolated-workspace'),
-      executableOverrides: { codex: fakeCodex },
-      choiceTimeoutSec: 5,
-      confirmTimeoutSec: 5,
+      manifestPath,
       log: () => {},
     });
     await goodDaemon.start();
     assert.equal(core.getPresence().processors.aibotReady, true);
 
     const res = await goodDaemon.handleVoiceCommand({
-      id: 'vc_codex_1',
-      transcript: 'Summarize status',
+      id: 'vc_proc_1',
+      transcript: 'Summarize status; $(echo should_not_expand)',
       locale: 'en-US',
       pttSeq: 2,
       confidence: 0.95,
@@ -545,15 +519,9 @@ test('VifayaBotDaemon probes runner before claiming aibot and passes safe Codex 
       .trim()
       .split('\n')
       .map(l => JSON.parse(l));
-    assert.equal(invocations.length, 2);
-    for (const argv of invocations) {
-      assert.equal(argv[0], 'exec');
-      assert.ok(argv.includes('--skip-git-repo-check'));
-      assert.ok(argv.includes('--ephemeral'));
-      assert.ok(argv.includes('mcp_servers.vifaya.enabled=false'));
-      assert.ok(argv.includes('--sandbox'));
-      assert.ok(argv.includes('read-only'));
-    }
+    assert.equal(invocations.length, 1);
+    assert.deepEqual(invocations[0].argv, ['--non-interactive', '--mode', 'read-only']);
+    assert.equal(invocations[0].stdin, 'Summarize status; $(echo should_not_expand)');
 
     await goodDaemon.stopAndWait();
     assert.equal(core.getPresence().processors.aibotReady, false);
@@ -604,7 +572,8 @@ test('agent-manager: LaunchAgent plist has zero secrets, _npx snapshot persists,
       cliPath: stablePath,
       profileName: 'staging-codex',
       deviceAlias: 'dev_1',
-      runner: 'codex',
+      runner: 'process',
+      runnerExecutable: fakeCodex,
       workdir: join(dir, 'workspaces', 'staging-codex'),
       sandbox: 'read-only',
       logPath: join(dir, 'logs', 'agent.log'),
@@ -619,13 +588,14 @@ test('agent-manager: LaunchAgent plist has zero secrets, _npx snapshot persists,
     // 3. Sandbox failure during launchctl bootstrap degrades gracefully to manual_required
     const sandboxRes = await installAgent({
       profileName: 'staging-codex',
-      runner: 'codex',
+      runner: 'process',
+      executable: fakeCodex,
+      trustedOnly: false,
       cliPath: stablePath,
       storeDir: dir,
       launchAgentsDir: launchDir,
       platform: 'darwin',
       uid: 501,
-      executableOverrides: { codex: fakeCodex },
       execCommand: async (_file, args) => {
         if (args[0] === 'bootstrap') {
           return { stdout: '', stderr: 'Bootstrap failed: 1: Operation not permitted', code: 1 };
@@ -642,14 +612,15 @@ test('agent-manager: LaunchAgent plist has zero secrets, _npx snapshot persists,
     const launchCalls = [];
     const okRes = await installAgent({
       profileName: 'staging-codex',
-      runner: 'codex',
+      runner: 'process',
+      executable: fakeCodex,
+      trustedOnly: false,
       cliPath: stablePath,
       storeDir: dir,
       launchAgentsDir: launchDir,
       platform: 'darwin',
       uid: 501,
       startupVerifyMs: 0,
-      executableOverrides: { codex: fakeCodex },
       execCommand: async (file, args) => {
         launchCalls.push([file, ...args]);
         return { stdout: '', stderr: '', code: 0 };
@@ -770,14 +741,15 @@ test('agent-manager: LaunchAgent plist has zero secrets, _npx snapshot persists,
     });
     const reinstallRevoked = await installAgent({
       profileName: 'staging-codex',
-      runner: 'codex',
+      runner: 'process',
+      executable: fakeCodex,
+      trustedOnly: false,
       cliPath: stablePath,
       storeDir: dir,
       launchAgentsDir: launchDir,
       platform: 'darwin',
       uid: 501,
       startupVerifyMs: 0,
-      executableOverrides: { codex: fakeCodex },
       execCommand: async () => ({ stdout: '', stderr: '', code: 0 }),
     });
     assert.equal(reinstallRevoked.ok, false);

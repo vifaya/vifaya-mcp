@@ -1856,18 +1856,14 @@ test('Wave 2C: 503 ACK_PERSIST_FAILED preserves pending file for retry while 409
 
 test('Blocker 3: daemon strips VIFAYA_TOKEN / VIFAYA_WORKSPACE_TOKEN / VIFAYA_DEVICE_ID from all AI runner subprocesses', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vifaya-env-strip-'));
-  const fakeBin = join(dir, 'fake-codex.mjs');
+  const fakeBin = join(dir, 'fake-agent.mjs');
   await writeFile(
     fakeBin,
     [
       '#!/usr/bin/env node',
       'const leaked = Object.keys(process.env).filter(k => /vifaya_(token|workspace_token|device_id)/i.test(k));',
       'if (leaked.length > 0) { console.error("LEAKED:" + leaked.join(",")); process.exit(2); }',
-      'if (process.argv.some(a => a.includes("Output ONLY a raw JSON"))) {',
-      '  console.log(JSON.stringify({ title: "Plan", options: ["Run"], details: ["ok"] }));',
-      '} else {',
-      '  console.log("Clean Done");',
-      '}',
+      'console.log("Clean Done");',
     ].join('\n'),
     { mode: 0o755 }
   );
@@ -1916,9 +1912,9 @@ test('Blocker 3: daemon strips VIFAYA_TOKEN / VIFAYA_WORKSPACE_TOKEN / VIFAYA_DE
   });
 
   const daemon = new VifayaBotDaemon(relay, {
-    runner: 'codex',
+    runner: 'process',
     workdir: dir,
-    executableOverrides: { codex: fakeBin },
+    executable: fakeBin,
     log: () => {},
   });
 

@@ -63,7 +63,7 @@ test('PACKAGE_VERSION matches package.json and stdio token mode hides raw device
     send({ jsonrpc: '2.0', method: 'notifications/initialized' });
     send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const list = await waitForId(2);
-    assert.equal(list.result.tools.length, 10);
+    assert.equal(list.result.tools.length, 18);
 
     send({
       jsonrpc: '2.0',

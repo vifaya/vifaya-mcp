@@ -1,7 +1,7 @@
 {
   "name": "@vifaya/mcp-server",
-  "version": "0.5.0",
-  "description": "Official MCP Server and Voice-to-AI Agent CLI for VIFAYA smart badges (zero runtime dependencies)",
+  "version": "0.6.0",
+  "description": "Official open-source MCP Server and generic Voice-to-AI Agent CLI for VIFAYA smart badges (zero runtime dependencies)",
   "license": "MIT",
   "author": "VIFAYA <developer@vifaya.app>",
   "homepage": "https://vifaya.app",
@@ -17,12 +17,9 @@
     "mcp",
     "mcp-server",
     "model-context-protocol",
-    "codex",
-    "claude-code",
-    "gemini-cli",
-    "cursor",
     "smart-badge",
-    "hardware"
+    "hardware",
+    "voice-agent"
   ],
   "type": "module",
   "publishConfig": {
@@ -30,7 +27,6 @@
   },
   "files": [
     "dist",
-    "macos",
     "README.md",
     "LICENSE"
   ],
@@ -41,7 +37,8 @@
     ".": "./dist/index.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then(fs => { try { fs.chmodSync('dist/cli.js', 0o755); } catch {} })\"",
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "build": "npm run clean && tsc -p tsconfig.json && node -e \"import('node:fs').then(fs => { try { fs.chmodSync('dist/cli.js', 0o755); } catch {} })\"",
     "check": "tsc -p tsconfig.json --noEmit",
     "test": "node --test test/*.test.mjs",
     "prepublishOnly": "npm run build && npm test"

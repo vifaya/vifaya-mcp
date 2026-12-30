@@ -22,6 +22,23 @@ export interface RegistryVoiceCommand extends BadgeVoiceCommand {
   deviceName: string;
 }
 
+export type LocalVoiceTaskStatus = 'pending' | 'leased' | 'running' | 'completed' | 'failed' | 'expired';
+
+export interface LocalVoiceTask {
+  taskId: string;
+  device: string;
+  deviceName: string;
+  transcript: string;
+  locale: string;
+  status: LocalVoiceTaskStatus;
+  claimCount: number;
+  createdAt: number;
+  expiresAt: number;
+  updatedAt: number;
+  summary?: string;
+  error?: string;
+}
+
 export interface PublicDeviceSummary {
   device: string;
   name: string;
@@ -119,6 +136,7 @@ export class DeviceRegistry {
   private readonly devicesById = new Map<string, ManagedDevice>();
 
   private readonly voiceInbox: RegistryVoiceCommand[] = [];
+  private readonly voiceTasks = new Map<string, LocalVoiceTask>();
   private readonly voiceWaiters: VoiceWaiter[] = [];
   private readonly voiceListeners = new Set<(cmd: RegistryVoiceCommand) => void>();
 
@@ -259,6 +277,11 @@ export class DeviceRegistry {
     for (let i = this.voiceInbox.length - 1; i >= 0; i--) {
       if (this.voiceInbox[i].device === alias) {
         this.voiceInbox.splice(i, 1);
+      }
+    }
+    for (const [taskId, task] of Array.from(this.voiceTasks.entries())) {
+      if (task.device === alias) {
+        this.voiceTasks.delete(taskId);
       }
     }
     for (let i = this.voiceWaiters.length - 1; i >= 0; i--) {
@@ -487,16 +510,44 @@ export class DeviceRegistry {
     };
   }
 
+  private trackVoiceTask(cmd: RegistryVoiceCommand, initialStatus: 'pending' | 'leased'): LocalVoiceTask {
+    const now = Date.now();
+    const task: LocalVoiceTask = {
+      taskId: cmd.id,
+      device: cmd.device,
+      deviceName: cmd.deviceName,
+      transcript: cmd.transcript,
+      locale: cmd.locale,
+      status: initialStatus,
+      claimCount: initialStatus === 'leased' ? 1 : 0,
+      createdAt: now,
+      expiresAt: now + 10 * 60 * 1000,
+      updatedAt: now,
+    };
+    this.voiceTasks.set(task.taskId, task);
+    if (this.voiceTasks.size > 64) {
+      for (const [id, existing] of this.voiceTasks) {
+        if (existing.status === 'completed' || existing.status === 'failed' || existing.status === 'expired') {
+          this.voiceTasks.delete(id);
+          if (this.voiceTasks.size <= 64) break;
+        }
+      }
+    }
+    return task;
+  }
+
   private enqueueUnifiedVoice(cmd: RegistryVoiceCommand): void {
     if (this.closed) return;
     const waiterIdx = this.voiceWaiters.findIndex(
       w => w.deviceAlias === null || w.deviceAlias === cmd.device
     );
     if (waiterIdx >= 0) {
+      this.trackVoiceTask(cmd, 'leased');
       const [waiter] = this.voiceWaiters.splice(waiterIdx, 1);
       waiter.cleanup();
       waiter.resolve(cmd);
     } else if (this.registerVoiceOnConnect) {
+      this.trackVoiceTask(cmd, 'pending');
       this.voiceInbox.push(cmd);
       while (this.voiceInbox.length > MAX_UNIFIED_INBOX) {
         this.voiceInbox.shift();
@@ -509,6 +560,81 @@ export class DeviceRegistry {
         this.log(`voice listener error: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+  }
+
+  listVoiceTasks(deviceSelector?: string): LocalVoiceTask[] {
+    const now = Date.now();
+    const filterAlias =
+      deviceSelector !== undefined ? this.resolveDevice(deviceSelector, { allowInactive: true }).alias : null;
+    const out: LocalVoiceTask[] = [];
+    for (const task of this.voiceTasks.values()) {
+      if (
+        task.expiresAt <= now &&
+        (task.status === 'pending' || task.status === 'leased' || task.status === 'running')
+      ) {
+        task.status = task.status === 'running' ? 'failed' : 'expired';
+        if (task.status === 'failed') task.error = 'INTERRUPTED_CONFIRM_REQUIRED';
+        task.updatedAt = now;
+        this.removeVoiceInboxTask(task.taskId);
+      }
+      if (filterAlias && task.device !== filterAlias) continue;
+      if (task.status === 'pending' || task.status === 'leased' || task.status === 'running') {
+        out.push({ ...task });
+      }
+    }
+    return out;
+  }
+
+  private removeVoiceInboxTask(taskId: string): void {
+    for (let i = this.voiceInbox.length - 1; i >= 0; i--) {
+      if (this.voiceInbox[i].id === taskId) {
+        this.voiceInbox.splice(i, 1);
+      }
+    }
+  }
+
+  ackVoiceTask(input: {
+    taskId: string;
+    device?: string;
+    status: 'running' | 'completed' | 'failed';
+    summary?: string;
+    error?: string;
+  }): LocalVoiceTask {
+    const taskId = input.taskId.trim();
+    const task = this.voiceTasks.get(taskId);
+    if (!task) {
+      throw new Error(`VOICE_TASK_NOT_FOUND: No local voice task matches "${taskId}".`);
+    }
+    if (input.device !== undefined) {
+      const resolved = this.resolveDevice(input.device, { allowInactive: true });
+      if (task.device !== resolved.alias) {
+        throw new Error(`VOICE_TASK_DEVICE_MISMATCH: Task "${taskId}" belongs to "${task.device}".`);
+      }
+    }
+    const now = Date.now();
+    if (
+      task.expiresAt <= now &&
+      (task.status === 'pending' || task.status === 'leased' || task.status === 'running')
+    ) {
+      task.status = task.status === 'running' ? 'failed' : 'expired';
+      if (task.status === 'failed') task.error = 'INTERRUPTED_CONFIRM_REQUIRED';
+      task.updatedAt = now;
+      this.removeVoiceInboxTask(task.taskId);
+    }
+    if (task.status === 'pending') {
+      throw new Error(`VOICE_TASK_NOT_CLAIMED: Task "${taskId}" must be claimed via badge_wait_voice_command first.`);
+    }
+    if (task.status === 'completed' || task.status === 'failed' || task.status === 'expired') {
+      throw new Error(`VOICE_TASK_TERMINAL: Task "${taskId}" is already ${task.status}.`);
+    }
+    task.status = input.status;
+    task.updatedAt = now;
+    if (input.summary) task.summary = input.summary.slice(0, 2000);
+    if (input.error) task.error = input.error.slice(0, 200);
+    if (input.status === 'completed' || input.status === 'failed') {
+      this.removeVoiceInboxTask(task.taskId);
+    }
+    return { ...task };
   }
 
   onVoiceCommand(listener: (cmd: RegistryVoiceCommand) => void): () => void {
@@ -556,12 +682,31 @@ export class DeviceRegistry {
       );
     }
 
-    const existingIdx = this.voiceInbox.findIndex(
-      c => filterAlias === null || c.device === filterAlias
-    );
-    if (existingIdx >= 0) {
-      const [found] = this.voiceInbox.splice(existingIdx, 1);
-      return found ?? null;
+    const now = Date.now();
+    for (let i = 0; i < this.voiceInbox.length; ) {
+      const candidate = this.voiceInbox[i];
+      if (filterAlias !== null && candidate.device !== filterAlias) {
+        i++;
+        continue;
+      }
+      this.voiceInbox.splice(i, 1);
+      const tracked = this.voiceTasks.get(candidate.id);
+      if (tracked) {
+        if (tracked.expiresAt <= now && tracked.status === 'pending') {
+          tracked.status = 'expired';
+          tracked.updatedAt = now;
+        }
+        if (tracked.status !== 'pending') {
+          // Never resurrect already leased, running, completed, failed, or expired tasks!
+          continue;
+        }
+        tracked.status = 'leased';
+        tracked.claimCount += 1;
+        tracked.updatedAt = now;
+      } else {
+        this.trackVoiceTask(candidate, 'leased');
+      }
+      return candidate;
     }
 
     const timeoutSec = typeof opts?.timeoutSec === 'number' ? opts.timeoutSec : 30;
